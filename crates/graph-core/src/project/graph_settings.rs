@@ -22,7 +22,7 @@ pub(crate) fn project_graph_settings(doc: &LoroDoc) -> Result<ProjectedGraphSett
         .map_err(|issue| issue.into_error("graph settings"))?;
     for (index, stored) in queries.into_iter().enumerate() {
         let query_projection =
-            project_query_document(&stored.document).map_err(CoreError::InvalidHierarchy)?;
+            project_query_document(&stored.document).map_err(CoreError::InvalidDocument)?;
         append_query_projection_conflicts(
             &mut query_conflicts,
             QueryOwner::GraphDefault {

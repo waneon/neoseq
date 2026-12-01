@@ -26,13 +26,13 @@ impl ReadView<'_> {
                     .get(default_query_id.as_str())
                     .is_some()
                 {
-                    return Err(CoreError::InvalidHierarchy(format!(
+                    return Err(CoreError::InvalidCommand(format!(
                         "default query id already exists: {default_query_id}"
                     )));
                 }
                 let current = super::graph_settings_snapshot(self.doc)?.default_queries;
                 if current.len() >= policy::MAX_DEFAULT_QUERIES {
-                    return Err(CoreError::InvalidHierarchy(
+                    return Err(CoreError::InvalidCommand(
                         "graph already has the maximum number of default queries".to_owned(),
                     ));
                 }
@@ -70,7 +70,7 @@ impl ReadView<'_> {
                     .map(|query| query.id)
                     .collect::<Vec<_>>();
                 if *index >= order.len() {
-                    return Err(CoreError::InvalidHierarchy(
+                    return Err(CoreError::InvalidCommand(
                         "default query move is out of bounds".to_owned(),
                     ));
                 }
@@ -78,7 +78,7 @@ impl ReadView<'_> {
                     .iter()
                     .position(|id| id == default_query_id)
                     .ok_or_else(|| {
-                        CoreError::InvalidHierarchy(format!(
+                        CoreError::InvalidCommand(format!(
                             "default query is outside the visible order: {default_query_id}"
                         ))
                     })?;
@@ -329,7 +329,7 @@ pub(crate) fn checked_query_source_target(
 ) -> Result<QuerySourceTarget, CoreError> {
     let points = source.chars().count();
     if index.saturating_add(delete) > points {
-        return Err(CoreError::InvalidHierarchy(
+        return Err(CoreError::InvalidCommand(
             "query source splice is out of bounds".to_owned(),
         ));
     }

@@ -153,7 +153,7 @@ impl<'a> ReadView<'a> {
         block_id: &BlockId,
     ) -> Result<LoroText, CoreError> {
         child_text(&self.block_meta(owner, block_id)?, node::CONTENT)
-            .ok_or_else(|| CoreError::InvalidHierarchy("block content is missing".to_owned()))
+            .ok_or_else(|| CoreError::InvalidDocument("block content is missing".to_owned()))
     }
 
     /// Whether the target of a property owner exists, by the admission rule.
@@ -198,9 +198,8 @@ impl<'a> ReadView<'a> {
 
     pub(crate) fn require_default_query(&self, id: &DefaultQueryId) -> Result<LoroMap, CoreError> {
         query_doc::require_default_queries(self.doc)?;
-        query_doc::default_query(self.doc, id).ok_or_else(|| {
-            CoreError::InvalidHierarchy(format!("default query does not exist: {id}"))
-        })
+        query_doc::default_query(self.doc, id)
+            .ok_or_else(|| CoreError::InvalidCommand(format!("default query does not exist: {id}")))
     }
 
     pub(crate) fn validate_query_owner(&self, owner: &QueryOwner) -> Result<(), CoreError> {
@@ -221,7 +220,7 @@ impl<'a> ReadView<'a> {
             QueryOwner::GraphDefault { default_query_id } => {
                 let entry = self.require_default_query(default_query_id)?;
                 child_map(&entry, settings::ENTRY_DOCUMENT).ok_or_else(|| {
-                    CoreError::InvalidHierarchy("default query document is missing".to_owned())
+                    CoreError::InvalidDocument("default query document is missing".to_owned())
                 })
             }
             _ => {
@@ -240,7 +239,7 @@ impl<'a> ReadView<'a> {
 
     pub(crate) fn query_document(&self, owner: &QueryOwner) -> Result<PropertyDocument, CoreError> {
         let document = self.stored_query_document(owner)?;
-        decode_query_document(&document).map_err(CoreError::InvalidHierarchy)
+        decode_query_document(&document).map_err(CoreError::InvalidDocument)
     }
 
     pub(crate) fn query_document_if_present(
@@ -317,13 +316,13 @@ impl<'a> ReadView<'a> {
                     .get(crate::schema::keys::record::OUTLINE)
                     .is_some() =>
                 {
-                    return Err(CoreError::InvalidHierarchy(
+                    return Err(CoreError::InvalidDocument(
                         "owner outline is invalid".into(),
                     ));
                 }
                 None if matches!(owner, OutlineOwner::Tag { .. }) => continue,
                 None => {
-                    return Err(CoreError::InvalidHierarchy(
+                    return Err(CoreError::InvalidDocument(
                         "owner outline is missing".into(),
                     ));
                 }
@@ -419,5 +418,19 @@ pub(crate) fn property_owner_from_query_owner(owner: &QueryOwner) -> Option<Prop
             tag_id: tag_id.clone(),
         }),
         QueryOwner::GraphDefault { .. } => None,
+    }
+}
+
+pub(crate) fn query_owner_from_property_owner(owner: &PropertyOwner) -> Option<QueryOwner> {
+    match owner {
+        PropertyOwner::Page { id } => Some(QueryOwner::Page { id: id.clone() }),
+        PropertyOwner::Block { owner, id } => Some(QueryOwner::Block {
+            owner: owner.clone(),
+            id: id.clone(),
+        }),
+        PropertyOwner::Tag { tag_id } => Some(QueryOwner::Tag {
+            tag_id: tag_id.clone(),
+        }),
+        PropertyOwner::TagDefault { .. } => None,
     }
 }

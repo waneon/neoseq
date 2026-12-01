@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     SemanticEvent,
-    core::{HistoryEntry, HistoryPlan, HistoryTarget},
+    history::{HistoryEntry, HistoryPlan, HistoryTarget},
     schema::query_doc::ViewPresentation,
 };
 use domain::{

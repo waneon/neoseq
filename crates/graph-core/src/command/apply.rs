@@ -251,7 +251,7 @@ impl GraphCore {
                     for (default_query_id, position) in positions {
                         let entry = query_doc::default_query_entry(&self.doc, default_query_id)
                             .ok_or_else(|| {
-                                CoreError::InvalidHierarchy(format!(
+                                CoreError::InvalidCommand(format!(
                                     "default query does not exist: {default_query_id}"
                                 ))
                             })?;
@@ -839,7 +839,7 @@ impl GraphCore {
                 .require_default_query(default_query_id)
                 .and_then(|entry| {
                     child_map(&entry, settings::ENTRY_DOCUMENT).ok_or_else(|| {
-                        CoreError::InvalidHierarchy("default query document is missing".to_owned())
+                        CoreError::InvalidDocument("default query document is missing".to_owned())
                     })
                 }),
             _ => {
@@ -918,7 +918,7 @@ pub(crate) fn ensure_query_document(map: &LoroMap) -> Result<LoroMap, CoreError>
     if created {
         query_doc::write_document(&document, &PropertyDocument::default_query(String::new()))?;
     } else {
-        let decoded = decode_query_document(&document).map_err(CoreError::InvalidHierarchy)?;
+        let decoded = decode_query_document(&document).map_err(CoreError::InvalidDocument)?;
         decoded.validate()?;
     }
     Ok(document)

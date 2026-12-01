@@ -98,7 +98,7 @@ impl ReadView<'_> {
             Command::SetProperties { owner, changes } => {
                 self.validate_property_owner(owner)?;
                 if changes.is_empty() || changes.len() > policy::MAX_PROPERTY_CHANGES {
-                    return Err(CoreError::InvalidHierarchy(format!(
+                    return Err(CoreError::InvalidCommand(format!(
                         "property patch must contain between 1 and {} changes",
                         policy::MAX_PROPERTY_CHANGES
                     )));
@@ -107,7 +107,7 @@ impl ReadView<'_> {
                 let mut operations = Vec::with_capacity(changes.len());
                 for PropertyChange { key, value } in changes {
                     if !keys.insert(key) {
-                        return Err(CoreError::InvalidHierarchy(format!(
+                        return Err(CoreError::InvalidCommand(format!(
                             "property patch contains a duplicate key: {key}"
                         )));
                     }

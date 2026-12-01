@@ -38,7 +38,7 @@ pub(crate) fn check_text(value: &str, max: usize) -> Result<(), CoreError> {
     if value.len() > max {
         Err(CoreError::TextTooLong)
     } else if value.contains(inline::PAGE_REFERENCE_ATOM) {
-        Err(CoreError::InvalidHierarchy(
+        Err(CoreError::InvalidCommand(
             "text contains the reserved page-reference atom".to_owned(),
         ))
     } else {
@@ -71,7 +71,7 @@ pub(crate) fn check_stored_name(
     atomic: bool,
 ) -> Result<(), CoreError> {
     if value.contains(inline::PAGE_REFERENCE_ATOM) {
-        return Err(CoreError::InvalidHierarchy(format!(
+        return Err(CoreError::InvalidDocument(format!(
             "{entity} name contains the reserved page-reference atom"
         )));
     }

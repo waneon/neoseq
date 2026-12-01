@@ -1,8 +1,10 @@
-//! Validation for the canonical causal document.
+//! Strict validation of the canonical causal document.
 //!
-//! This module deliberately depends on Loro and the domain envelope only. It
-//! validates persisted container shapes without constructing a graph
-//! projection, compiling a query, or applying editor policy.
+//! Validation reads the document through the same schema codecs projection
+//! does and turns any issue they report into an error. A server room admits
+//! an update by validating what it changed; a client validates the whole
+//! candidate document. Both run these rules, so a room never holds state its
+//! clients refuse. It does not construct a projection or compile a query.
 
 use crate::core::CoreError;
 use crate::policy;
@@ -534,7 +536,7 @@ fn entity_label(record: &EntityRecord) -> &'static str {
 }
 
 fn invalid(message: String) -> CoreError {
-    CoreError::InvalidHierarchy(message)
+    CoreError::InvalidDocument(message)
 }
 
 fn required_child_map(parent: &LoroMap, key: &str, label: &str) -> Result<LoroMap, CoreError> {

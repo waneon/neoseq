@@ -8,13 +8,12 @@ use crate::schema::{
 use crate::{
     SemanticEvent,
     changes::{ChangeTracker, ContentMappings, GraphChangeSet},
-    document::validate_causal_document,
-    policy,
+    history::{HistoryDirection, HistoryEntry, HistoryStep, VIEW_ORIGIN, local_undo},
+    validate::validate_causal_document,
 };
 use domain::{
-    BlockId, Command, CommandEnvelope, CommandResult, EntityId, GraphChanges, GraphId,
-    HistoryEffect, HistoryScope, OutlineOwner, PageId, PropertyError, PropertyOwner,
-    QUERY_DOCUMENT_SCHEMA, QUERY_DOCUMENT_VERSION, QUERY_PROPERTY_KEY, QueryOwner, TagId,
+    BlockId, Command, CommandEnvelope, CommandResult, GraphChanges, GraphId, PageId, PropertyError,
+    QUERY_DOCUMENT_SCHEMA, QUERY_DOCUMENT_VERSION, QUERY_PROPERTY_KEY, TagId,
 };
 use loro::{
     ExportMode, ID, IdSpan, LoroDoc, LoroEncodeError, LoroError, LoroMap, UndoManager,
@@ -30,37 +29,6 @@ pub fn empty_version_vector() -> Vec<u8> {
     VersionVector::default().encode()
 }
 const IDEMPOTENCY_CAPACITY: usize = 1024;
-
-#[derive(Debug, Clone)]
-pub(crate) struct HistoryEntry {
-    pub(crate) scope: HistoryScope,
-    pub(crate) affected_outlines: Vec<OutlineOwner>,
-    pub(crate) undo_candidates: Vec<HistoryTarget>,
-    pub(crate) redo_candidates: Vec<HistoryTarget>,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) enum HistoryTarget {
-    Entity(EntityId),
-    BlockPosition {
-        owner: OutlineOwner,
-        parent: Option<BlockId>,
-        index: usize,
-    },
-}
-
-#[derive(Debug, Clone)]
-pub(crate) struct HistoryPlan {
-    pub(crate) entry: HistoryEntry,
-    pub(crate) redo_created_block: bool,
-    pub(crate) redo_created_page: bool,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum HistoryDirection {
-    Undo,
-    Redo,
-}
 
 #[derive(Debug, Error)]
 pub enum CoreError {
@@ -90,6 +58,12 @@ pub enum CoreError {
     RootBlockOutdent,
     #[error("invalid block hierarchy: {0}")]
     InvalidHierarchy(String),
+    /// A command argument the graph policy rejects.
+    #[error("invalid command: {0}")]
+    InvalidCommand(String),
+    /// Stored state that breaks the storage contract.
+    #[error("invalid stored document: {0}")]
+    InvalidDocument(String),
     #[error("text exceeds the resource limit")]
     TextTooLong,
     #[error("property validation failed: {0}")]
@@ -155,60 +129,6 @@ pub struct GraphCore {
     pub(crate) redo_history: Vec<HistoryEntry>,
 }
 
-impl HistoryPlan {
-    fn finish(mut self, outcome: &MutationOutcome, core: &GraphCore) -> HistoryEntry {
-        if self.redo_created_block
-            && let Some(block_id) = &outcome.created_block
-            && let Some(owner) = self.entry.affected_outlines.first()
-        {
-            let target = core
-                .view()
-                .outline_state(owner)
-                .ok()
-                .and_then(|state| {
-                    let parent = state.parents.get(block_id)?.clone();
-                    let index = state
-                        .children
-                        .get(&parent)?
-                        .iter()
-                        .position(|item| item == block_id)?;
-                    Some(HistoryTarget::BlockPosition {
-                        owner: owner.clone(),
-                        parent,
-                        index,
-                    })
-                })
-                .unwrap_or_else(|| {
-                    HistoryTarget::Entity(EntityId::Block {
-                        owner: owner.clone(),
-                        id: block_id.clone(),
-                    })
-                });
-            self.entry.redo_candidates.insert(0, target);
-        }
-        if self.redo_created_page
-            && let Some(page_id) = &outcome.created_page
-        {
-            self.entry.redo_candidates.insert(
-                0,
-                HistoryTarget::Entity(EntityId::Page {
-                    id: page_id.clone(),
-                }),
-            );
-        }
-        self.entry
-    }
-}
-
-/// Commit origin of changes a view makes on the reader's behalf.
-const VIEW_ORIGIN: &str = "view:ensure";
-
-pub(crate) fn local_undo(doc: &LoroDoc) -> UndoManager {
-    let mut undo = UndoManager::new(doc);
-    undo.add_exclude_origin_prefix(VIEW_ORIGIN);
-    undo
-}
-
 impl GraphCore {
     pub fn new(graph_id: GraphId, peer_id: u64, now: &str) -> Result<Self, CoreError> {
         let doc = schema::doc::create(&graph_id, peer_id, now)?;
@@ -266,7 +186,7 @@ impl GraphCore {
         snapshot: &[u8],
     ) -> Result<Self, CoreError> {
         let core = Self::from_unvalidated_snapshot(graph_id, peer_id, snapshot)?;
-        verify_schema(&core.doc, &core.graph_id)?;
+        validate_causal_document(&core.doc, &core.graph_id)?;
         Ok(core)
     }
 
@@ -277,7 +197,7 @@ impl GraphCore {
         if status.pending.is_some() {
             return Err(CoreError::MissingDependencies);
         }
-        verify_schema(&candidate, &self.graph_id)?;
+        validate_causal_document(&candidate, &self.graph_id)?;
 
         let status = self.doc.import(update)?;
         if status.pending.is_some() {
@@ -304,7 +224,7 @@ impl GraphCore {
     /// Validates Base+Tail and starts a fresh undo epoch.
     pub fn finish_recovery(&mut self) -> Result<(), CoreError> {
         // Validation only reads, so a failure leaves the document as staged.
-        verify_schema(&self.doc, &self.graph_id)?;
+        validate_causal_document(&self.doc, &self.graph_id)?;
         schema::doc::enable_outlines(&self.doc);
         self.reset_local_history();
         Ok(())
@@ -317,26 +237,6 @@ impl GraphCore {
 
     pub fn graph_id(&self) -> &GraphId {
         &self.graph_id
-    }
-
-    /// Starts a new session-local undo boundary at the document's current
-    /// frontier. Persistence recovery must call this only after the complete
-    /// Base+Tail has been replayed: imported operations from this replica are
-    /// durable graph state, not commands from the newly opened session.
-    pub fn reset_local_history(&mut self) {
-        self.undo = local_undo(&self.doc);
-        self.undo_history.clear();
-        self.redo_history.clear();
-    }
-
-    /// Restores the exact pre-command document after a history operation was
-    /// rejected. Loro has no transactional undo preview; replacing the fork
-    /// prevents compensating undo/redo operations from leaking into the local
-    /// causal frontier. The rare rejection deliberately starts a fresh history
-    /// boundary because Loro's old stacks are bound to the discarded document.
-    pub(crate) fn restore_history_backup(&mut self, backup: LoroDoc) {
-        self.doc = backup;
-        self.reset_local_history();
     }
 
     pub fn execute(
@@ -370,101 +270,29 @@ impl GraphCore {
         let change_tracker = ChangeTracker::new(&self.doc);
 
         match &envelope.command {
-            Command::Undo => {
-                semantic = SemanticEvent::LocalUndo;
-                if self.undo_history.is_empty() {
-                    if self.undo.can_undo() {
-                        self.reset_local_history();
-                        return Err(CoreError::HistoryMetadataMismatch);
-                    }
-                    self.doc.commit();
-                    let changes = change_tracker.finish(&self.doc);
-                    let result = outcome.into_result(envelope.command_id.clone(), None);
-                    self.remember(envelope.command_id.as_str(), result.clone());
-                    return Ok(CoreExecution {
-                        result,
-                        update: Vec::new(),
-                        semantic,
-                        changes,
-                        content_only: false,
-                        content_mappings: ContentMappings::new(),
-                    });
-                }
-                if !self.undo.can_undo() {
-                    self.reset_local_history();
-                    return Err(CoreError::HistoryMetadataMismatch);
-                }
-                let backup = schema::doc::fork(&self.doc)?;
-                let changed = match self.undo.undo() {
-                    Ok(changed) => changed,
-                    Err(error) => {
-                        self.restore_history_backup(backup);
-                        return Err(error.into());
-                    }
+            Command::Undo | Command::Redo => {
+                let direction = if matches!(envelope.command, Command::Undo) {
+                    HistoryDirection::Undo
+                } else {
+                    HistoryDirection::Redo
                 };
-                if !changed {
-                    self.restore_history_backup(backup);
-                    return Err(CoreError::HistoryMetadataMismatch);
-                }
-                if let Err(error) = policy::check_live_names(&self.doc) {
-                    self.restore_history_backup(backup);
-                    return Err(error);
-                }
-                let entry = self
-                    .undo_history
-                    .pop()
-                    .expect("history metadata was checked before undo");
-                history_effect = Some(self.history_effect(&entry, HistoryDirection::Undo));
-                self.redo_history.push(entry);
-                self.doc.commit();
-            }
-            Command::Redo => {
-                semantic = SemanticEvent::LocalRedo;
-                if self.redo_history.is_empty() {
-                    if self.undo.can_redo() {
-                        self.reset_local_history();
-                        return Err(CoreError::HistoryMetadataMismatch);
+                semantic = direction.semantic();
+                match self.undo_or_redo(direction)? {
+                    HistoryStep::Applied(effect) => history_effect = Some(effect),
+                    HistoryStep::Nothing => {
+                        let changes = change_tracker.finish(&self.doc);
+                        let result = outcome.into_result(envelope.command_id.clone(), None);
+                        self.remember(envelope.command_id.as_str(), result.clone());
+                        return Ok(CoreExecution {
+                            result,
+                            update: Vec::new(),
+                            semantic,
+                            changes,
+                            content_only: false,
+                            content_mappings: ContentMappings::new(),
+                        });
                     }
-                    self.doc.commit();
-                    let changes = change_tracker.finish(&self.doc);
-                    let result = outcome.into_result(envelope.command_id.clone(), None);
-                    self.remember(envelope.command_id.as_str(), result.clone());
-                    return Ok(CoreExecution {
-                        result,
-                        update: Vec::new(),
-                        semantic,
-                        changes,
-                        content_only: false,
-                        content_mappings: ContentMappings::new(),
-                    });
                 }
-                if !self.undo.can_redo() {
-                    self.reset_local_history();
-                    return Err(CoreError::HistoryMetadataMismatch);
-                }
-                let backup = schema::doc::fork(&self.doc)?;
-                let changed = match self.undo.redo() {
-                    Ok(changed) => changed,
-                    Err(error) => {
-                        self.restore_history_backup(backup);
-                        return Err(error.into());
-                    }
-                };
-                if !changed {
-                    self.restore_history_backup(backup);
-                    return Err(CoreError::HistoryMetadataMismatch);
-                }
-                if let Err(error) = policy::check_live_names(&self.doc) {
-                    self.restore_history_backup(backup);
-                    return Err(error);
-                }
-                let entry = self
-                    .redo_history
-                    .pop()
-                    .expect("history metadata was checked before redo");
-                history_effect = Some(self.history_effect(&entry, HistoryDirection::Redo));
-                self.undo_history.push(entry);
-                self.doc.commit();
             }
             command => {
                 let prepared = self.prepare(command)?;
@@ -585,7 +413,7 @@ impl GraphCore {
         if status.pending.is_some() {
             return Err(CoreError::MissingDependencies);
         }
-        verify_schema(&candidate, &self.graph_id)?;
+        validate_causal_document(&candidate, &self.graph_id)?;
         // Outlines the update created are enabled for the adopting replica.
         schema::doc::enable_outlines(&candidate);
         Ok(candidate)
@@ -631,7 +459,7 @@ impl GraphCore {
         doc.set_next_commit_origin("system:clone");
         doc.set_next_commit_message("clone graph into a new identity");
         doc.commit();
-        verify_schema(&doc, &target_graph_id)?;
+        validate_causal_document(&doc, &target_graph_id)?;
         let frontiers = doc.oplog_frontiers();
         Ok(doc.export(ExportMode::shallow_snapshot(&frontiers))?)
     }
@@ -710,44 +538,6 @@ impl GraphCore {
             self.command_results.remove(&expired);
         }
     }
-
-    pub(crate) fn history_effect(
-        &self,
-        entry: &HistoryEntry,
-        direction: HistoryDirection,
-    ) -> HistoryEffect {
-        let candidates = match direction {
-            HistoryDirection::Undo => &entry.undo_candidates,
-            HistoryDirection::Redo => &entry.redo_candidates,
-        };
-        HistoryEffect {
-            scope: entry.scope,
-            affected_outlines: entry.affected_outlines.clone(),
-            reveal: candidates
-                .iter()
-                .find_map(|target| self.resolve_history_target(target)),
-        }
-    }
-
-    pub(crate) fn resolve_history_target(&self, target: &HistoryTarget) -> Option<EntityId> {
-        match target {
-            HistoryTarget::Entity(entity) => {
-                self.view().entity_is_live(entity).then(|| entity.clone())
-            }
-            HistoryTarget::BlockPosition {
-                owner,
-                parent,
-                index,
-            } => {
-                let state = self.view().outline_state(owner).ok()?;
-                let id = state.children.get(parent)?.get(*index)?.clone();
-                Some(EntityId::Block {
-                    owner: owner.clone(),
-                    id,
-                })
-            }
-        }
-    }
 }
 
 fn rewrite_graph_scoped_query_iris(
@@ -761,9 +551,9 @@ fn rewrite_graph_scoped_query_iris(
         .into_iter()
         .map(|kind| {
             let source = query::entity_iri(source_graph_id, kind, "")
-                .map_err(|error| CoreError::InvalidHierarchy(error.to_string()))?;
+                .map_err(|error| CoreError::InvalidCommand(error.to_string()))?;
             let target = query::entity_iri(target_graph_id, kind, "")
-                .map_err(|error| CoreError::InvalidHierarchy(error.to_string()))?;
+                .map_err(|error| CoreError::InvalidCommand(error.to_string()))?;
             let alias = |iri: &str| {
                 if kind == "tag" {
                     iri.replacen(":page:", ":tag:", 1)
@@ -807,26 +597,6 @@ fn rewrite_query_document_iris(
         }
     }
     Ok(())
-}
-
-/// Validates a document a replica is about to adopt. The server room runs the
-/// same validation, scoped to what an update changed.
-pub(crate) fn verify_schema(doc: &LoroDoc, graph_id: &GraphId) -> Result<(), CoreError> {
-    validate_causal_document(doc, graph_id)
-}
-
-pub(crate) fn query_owner_from_property_owner(owner: &PropertyOwner) -> Option<QueryOwner> {
-    match owner {
-        PropertyOwner::Page { id } => Some(QueryOwner::Page { id: id.clone() }),
-        PropertyOwner::Block { owner, id } => Some(QueryOwner::Block {
-            owner: owner.clone(),
-            id: id.clone(),
-        }),
-        PropertyOwner::Tag { tag_id } => Some(QueryOwner::Tag {
-            tag_id: tag_id.clone(),
-        }),
-        PropertyOwner::TagDefault { .. } => None,
-    }
 }
 
 #[cfg(test)]

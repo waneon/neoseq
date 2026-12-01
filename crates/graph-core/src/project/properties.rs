@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::{
-    core::query_owner_from_property_owner,
+    command::query_owner_from_property_owner,
     schema::{
         field::{self, Payload},
         keys::node,

@@ -65,7 +65,7 @@ impl QueryDocIssue {
     }
 
     pub(crate) fn into_error(self, label: &str) -> CoreError {
-        CoreError::InvalidHierarchy(self.describe(label))
+        CoreError::InvalidDocument(self.describe(label))
     }
 }
 
@@ -186,7 +186,7 @@ pub(crate) fn decode_plan_state(
     definition: &LoroMap,
     label: &str,
 ) -> Result<Option<QueryPlan>, CoreError> {
-    let invalid = |message: String| CoreError::InvalidHierarchy(message);
+    let invalid = |message: String| CoreError::InvalidDocument(message);
     // The discriminated register is authoritative. Legacy values beside it are
     // inert, including when the canonical state explicitly says Raw.
     if let Some(value) = definition.get(query_doc::PLAN_STATE) {
@@ -515,7 +515,7 @@ pub(crate) fn set_default_query_deleted(entry: &LoroMap, deleted: bool) -> Resul
 /// The default-query map, for writing.
 pub(crate) fn require_default_queries(doc: &LoroDoc) -> Result<LoroMap, CoreError> {
     default_queries(doc).map_err(|issue| match issue {
-        QueryDocIssue::Invalid(reason) => CoreError::InvalidHierarchy(reason),
+        QueryDocIssue::Invalid(reason) => CoreError::InvalidDocument(reason),
         issue => issue.into_error("graph settings"),
     })
 }
@@ -585,7 +585,7 @@ mod tests {
         definition.insert(query_doc::PLAN_STATE, "{").unwrap();
         assert!(matches!(
             decode_plan_state(&definition, "definition"),
-            Err(CoreError::InvalidHierarchy(message))
+            Err(CoreError::InvalidDocument(message))
                 if message == "definition query plan state is invalid"
         ));
     }
@@ -599,7 +599,7 @@ mod tests {
         definition.insert("plan_version", 2_i64).unwrap();
         assert!(matches!(
             decode_plan_state(&definition, "definition"),
-            Err(CoreError::InvalidHierarchy(message))
+            Err(CoreError::InvalidDocument(message))
                 if message == "definition query plan is incomplete or invalid"
         ));
 
@@ -616,7 +616,7 @@ mod tests {
         definition.insert("plan_version", "2").unwrap();
         assert!(matches!(
             decode_plan_state(&definition, "definition"),
-            Err(CoreError::InvalidHierarchy(message))
+            Err(CoreError::InvalidDocument(message))
                 if message == "definition query plan is incomplete or invalid"
         ));
     }

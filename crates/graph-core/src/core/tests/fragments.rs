@@ -191,7 +191,7 @@ fn outline_fragment_rejects_non_query_documents_and_unused_descriptors() {
             ),
             "t2",
         ),
-        Err(CoreError::InvalidHierarchy(_))
+        Err(CoreError::InvalidCommand(_))
     ));
 
     let unused_descriptor = OutlineFragment {
@@ -225,7 +225,7 @@ fn outline_fragment_rejects_non_query_documents_and_unused_descriptors() {
             ),
             "t3",
         ),
-        Err(CoreError::InvalidHierarchy(_))
+        Err(CoreError::InvalidCommand(_))
     ));
     assert!(core.page_snapshot(&page()).unwrap().blocks.is_empty());
 }

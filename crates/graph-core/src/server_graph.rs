@@ -6,8 +6,8 @@
 
 use crate::{
     core::CoreError,
-    document::{CausalChanges, validate_causal_changes, validate_causal_document},
     schema,
+    validate::{CausalChanges, validate_causal_changes, validate_causal_document},
 };
 use domain::GraphId;
 use loro::{ExportMode, LoroDoc, VersionVector};

@@ -159,7 +159,7 @@ impl EntityRecord {
     /// The outline, ready for fractional-index moves.
     pub(crate) fn require_outline(&self) -> Result<LoroTree, CoreError> {
         let outline = self.outline().ok_or_else(|| {
-            CoreError::InvalidHierarchy("owner outline is missing or invalid".to_owned())
+            CoreError::InvalidDocument("owner outline is missing or invalid".to_owned())
         })?;
         outline.enable_fractional_index(0);
         Ok(outline)
@@ -168,7 +168,7 @@ impl EntityRecord {
     /// The map holding the node fields.
     pub(crate) fn require_node(&self) -> Result<LoroMap, CoreError> {
         self.node()
-            .ok_or_else(|| CoreError::InvalidHierarchy("document node is missing".to_owned()))
+            .ok_or_else(|| CoreError::InvalidDocument("document node is missing".to_owned()))
     }
 
     /// The schema-8 title text of a page-layout record.

@@ -1626,7 +1626,7 @@ fn local_default_query_creation_remains_bounded() {
         .unwrap_err();
     assert!(matches!(
         error,
-        CoreError::InvalidHierarchy(message)
+        CoreError::InvalidCommand(message)
             if message == "graph already has the maximum number of default queries"
     ));
 }

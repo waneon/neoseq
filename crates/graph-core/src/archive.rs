@@ -56,7 +56,7 @@ impl GraphCore {
 }
 
 fn invalid(message: &str) -> CoreError {
-    CoreError::InvalidHierarchy(message.to_owned())
+    CoreError::InvalidDocument(message.to_owned())
 }
 
 fn map(value: Option<ValueOrContainer>) -> Result<LoroMap, CoreError> {

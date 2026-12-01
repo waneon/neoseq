@@ -160,7 +160,7 @@ impl ReadView<'_> {
             match item {
                 InlineContent::Markdown { value } => {
                     if value.contains(inline::PAGE_REFERENCE_ATOM) {
-                        return Err(CoreError::InvalidHierarchy(
+                        return Err(CoreError::InvalidCommand(
                             "plain block content contains the reserved reference atom".into(),
                         ));
                     }
@@ -233,7 +233,7 @@ pub(crate) fn checked_text_range(
     let unicode_len = current.chars().count();
     let (index, delete) = range.unwrap_or((0, unicode_len));
     if index.saturating_add(delete) > unicode_len {
-        return Err(CoreError::InvalidHierarchy(format!(
+        return Err(CoreError::InvalidCommand(format!(
             "{operation} is out of bounds"
         )));
     }
@@ -255,7 +255,7 @@ pub(crate) fn checked_text_range(
 
 pub(crate) fn validate_content_batch(count: usize, operation: &str) -> Result<(), CoreError> {
     if count == 0 || count > policy::MAX_STRUCTURAL_TARGETS {
-        Err(CoreError::InvalidHierarchy(format!(
+        Err(CoreError::InvalidCommand(format!(
             "{operation} batch must contain between 1 and {} blocks",
             policy::MAX_STRUCTURAL_TARGETS
         )))
@@ -272,7 +272,7 @@ pub(crate) fn ensure_distinct_block(
     if seen.insert(block_id.clone()) {
         Ok(())
     } else {
-        Err(CoreError::InvalidHierarchy(format!(
+        Err(CoreError::InvalidCommand(format!(
             "{operation} batch contains a duplicate block"
         )))
     }

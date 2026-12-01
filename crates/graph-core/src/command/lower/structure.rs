@@ -280,7 +280,7 @@ impl ReadView<'_> {
                     .get(&reference.page_id)
                     .cloned()
                     .ok_or_else(|| {
-                        CoreError::InvalidHierarchy(format!(
+                        CoreError::InvalidCommand(format!(
                             "outline fragment page reference is missing: {}",
                             reference.page_id
                         ))
@@ -324,7 +324,7 @@ impl ReadView<'_> {
             .iter()
             .map(|source_tag| {
                 resolution.tags.get(source_tag).cloned().ok_or_else(|| {
-                    CoreError::InvalidHierarchy(format!(
+                    CoreError::InvalidCommand(format!(
                         "outline fragment tag reference is missing: {source_tag}"
                     ))
                 })
@@ -409,7 +409,7 @@ impl ReadView<'_> {
         fragment: &OutlineFragment,
     ) -> Result<(), CoreError> {
         if fragment.kind != OUTLINE_FRAGMENT_KIND || fragment.version != OUTLINE_FRAGMENT_VERSION {
-            return Err(CoreError::InvalidHierarchy(
+            return Err(CoreError::InvalidCommand(
                 "unsupported outline fragment".to_owned(),
             ));
         }
@@ -417,12 +417,12 @@ impl ReadView<'_> {
         if fragment.tags.len() > policy::MAX_STRUCTURAL_TARGETS
             || fragment.pages.len() > policy::MAX_STRUCTURAL_TARGETS
         {
-            return Err(CoreError::InvalidHierarchy(
+            return Err(CoreError::InvalidCommand(
                 "outline paste exceeds the reference limit".to_owned(),
             ));
         }
         if serde_json::to_vec(fragment)?.len() > policy::MAX_OUTLINE_FRAGMENT_BYTES {
-            return Err(CoreError::InvalidHierarchy(
+            return Err(CoreError::InvalidCommand(
                 "outline fragment exceeds the payload limit".to_owned(),
             ));
         }
@@ -430,7 +430,7 @@ impl ReadView<'_> {
         let mut tag_ids = BTreeSet::new();
         for tag in &fragment.tags {
             if !tag_ids.insert(tag.id.clone()) {
-                return Err(CoreError::InvalidHierarchy(
+                return Err(CoreError::InvalidCommand(
                     "outline fragment contains a duplicate tag reference".to_owned(),
                 ));
             }
@@ -440,7 +440,7 @@ impl ReadView<'_> {
         let mut page_ids = BTreeSet::new();
         for page in &fragment.pages {
             if !page_ids.insert(page.id.clone()) {
-                return Err(CoreError::InvalidHierarchy(
+                return Err(CoreError::InvalidCommand(
                     "outline fragment contains a duplicate page reference".to_owned(),
                 ));
             }
@@ -458,7 +458,7 @@ impl ReadView<'_> {
             validate_fragment_page_references(item)?;
             for reference in &item.page_references {
                 if !page_ids.contains(&reference.page_id) {
-                    return Err(CoreError::InvalidHierarchy(format!(
+                    return Err(CoreError::InvalidCommand(format!(
                         "outline fragment page reference is missing: {}",
                         reference.page_id
                     )));
@@ -467,20 +467,20 @@ impl ReadView<'_> {
             }
             total_fields = total_fields.saturating_add(item.properties.len());
             if total_fields > policy::MAX_STRUCTURAL_TARGETS {
-                return Err(CoreError::InvalidHierarchy(
+                return Err(CoreError::InvalidCommand(
                     "outline paste exceeds the property limit".to_owned(),
                 ));
             }
             let mut property_keys = BTreeSet::new();
             for field in &item.properties {
                 if !property_keys.insert(&field.key) {
-                    return Err(CoreError::InvalidHierarchy(format!(
+                    return Err(CoreError::InvalidCommand(format!(
                         "outline fragment contains a duplicate property: {}",
                         field.key
                     )));
                 }
                 if property_copy_policy(&field.key) != PropertyCopyPolicy::Portable {
-                    return Err(CoreError::InvalidHierarchy(format!(
+                    return Err(CoreError::InvalidCommand(format!(
                         "property is not portable: {}",
                         field.key
                     )));
@@ -492,7 +492,7 @@ impl ReadView<'_> {
                         || field.cardinality != Cardinality::Single
                         || !matches!(field.values.as_slice(), [PropertyValue::Document(_)]))
                 {
-                    return Err(CoreError::InvalidHierarchy(
+                    return Err(CoreError::InvalidCommand(
                         "outline fragment contains an unsupported document property".to_owned(),
                     ));
                 }
@@ -506,7 +506,7 @@ impl ReadView<'_> {
                         let resolves_directly =
                             same_graph && self.require_live_document(page_id).is_ok();
                         if !resolves_directly && !page_ids.contains(page_id) {
-                            return Err(CoreError::InvalidHierarchy(format!(
+                            return Err(CoreError::InvalidCommand(format!(
                                 "outline fragment page reference is missing: {page_id}"
                             )));
                         }
@@ -516,7 +516,7 @@ impl ReadView<'_> {
             let mut item_tags = BTreeSet::new();
             for tag_id in &item.tags {
                 if !item_tags.insert(tag_id) || !tag_ids.contains(tag_id) {
-                    return Err(CoreError::InvalidHierarchy(format!(
+                    return Err(CoreError::InvalidCommand(format!(
                         "outline fragment tag reference is missing or duplicated: {tag_id}"
                     )));
                 }
@@ -526,7 +526,7 @@ impl ReadView<'_> {
         if tag_ids.iter().any(|id| !referenced_tags.contains(id))
             || page_ids.iter().any(|id| !referenced_pages.contains(id))
         {
-            return Err(CoreError::InvalidHierarchy(
+            return Err(CoreError::InvalidCommand(
                 "outline fragment contains an unused reference descriptor".to_owned(),
             ));
         }
@@ -708,13 +708,12 @@ pub(crate) fn fresh_fragment_tag_id(
         } else {
             format!("{base}-{suffix}")
         };
-        let id =
-            TagId::new(value).map_err(|error| CoreError::InvalidHierarchy(error.to_string()))?;
+        let id = TagId::new(value).map_err(|error| CoreError::InvalidCommand(error.to_string()))?;
         if !occupied.contains(&id) {
             return Ok(id);
         }
     }
-    Err(CoreError::InvalidHierarchy(
+    Err(CoreError::InvalidCommand(
         "cannot allocate a copied tag id".to_owned(),
     ))
 }
@@ -733,12 +732,12 @@ pub(crate) fn fresh_fragment_page_id(
             format!("{base}-{suffix}")
         };
         let id =
-            PageId::new(value).map_err(|error| CoreError::InvalidHierarchy(error.to_string()))?;
+            PageId::new(value).map_err(|error| CoreError::InvalidCommand(error.to_string()))?;
         if !occupied.contains(&id) {
             return Ok(id);
         }
     }
-    Err(CoreError::InvalidHierarchy(
+    Err(CoreError::InvalidCommand(
         "cannot allocate a copied page id".to_owned(),
     ))
 }
@@ -771,7 +770,7 @@ pub(crate) fn validate_fragment_page_references(
             || reference.end > length
             || reference.index != reference.start.saturating_sub(collapsed)
         {
-            return Err(CoreError::InvalidHierarchy(
+            return Err(CoreError::InvalidCommand(
                 "outline fragment contains an invalid inline page reference".to_owned(),
             ));
         }

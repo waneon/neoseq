@@ -21,7 +21,8 @@ pub(crate) use view::*;
 
 use crate::{
     SemanticEvent,
-    core::{CoreError, GraphCore, HistoryEntry, HistoryPlan, local_undo},
+    core::{CoreError, GraphCore},
+    history::{HistoryEntry, HistoryPlan, local_undo},
     policy,
     project::{derived_query_source, graph_settings_snapshot},
     schema,

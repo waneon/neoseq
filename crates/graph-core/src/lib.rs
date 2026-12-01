@@ -6,7 +6,7 @@ mod command;
 #[cfg(test)]
 mod convergence_tests;
 mod core;
-mod document;
+mod history;
 #[cfg(test)]
 mod merge_law_tests;
 mod persistence;
@@ -15,6 +15,7 @@ mod project;
 mod runtime;
 mod schema;
 mod server_graph;
+mod validate;
 
 pub use changes::GraphChangeSet;
 pub use core::{CoreError, CoreExecution, GraphCore, SCHEMA_VERSION, empty_version_vector};

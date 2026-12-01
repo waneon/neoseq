@@ -22,7 +22,7 @@ impl ReadView<'_> {
                     .properties()
                     .is_some_and(|properties| policy::has_journal_kind(&properties))
                 {
-                    return Err(CoreError::InvalidHierarchy(
+                    return Err(CoreError::InvalidCommand(
                         "journals cannot change document kind".into(),
                     ));
                 }

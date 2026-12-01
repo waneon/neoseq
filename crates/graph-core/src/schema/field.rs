@@ -267,7 +267,7 @@ pub(crate) fn document_in(bag: &LoroMap, key: &str) -> Option<LoroMap> {
 // would not accept, so a local write never extends a corrupt field.
 
 fn invalid(message: String) -> CoreError {
-    CoreError::InvalidHierarchy(message)
+    CoreError::InvalidDocument(message)
 }
 
 /// The writable generation under `key`, created with this shape if absent.
