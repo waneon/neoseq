@@ -1,6 +1,7 @@
 //! Whole-graph visitors over the stored node layout, written once.
 
 use super::{entity, keys::node, raw::child_map};
+use domain::BlockId;
 use loro::{LoroDoc, LoroMap, LoroTree, TreeID};
 
 /// Every outline block of one record that still has metadata, deleted ones
@@ -30,4 +31,9 @@ pub(crate) fn property_bags(doc: &LoroDoc) -> Vec<LoroMap> {
         }
     }
     bags
+}
+
+/// The block identity of an outline node.
+pub(crate) fn block_id(node: TreeID) -> BlockId {
+    BlockId::new(node.to_string()).expect("Loro tree id")
 }

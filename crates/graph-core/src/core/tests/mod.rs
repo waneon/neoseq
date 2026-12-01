@@ -15,9 +15,9 @@ mod structure;
 use super::*;
 use crate::schema::raw::as_text;
 use domain::{
-    BlockContentSplice, CommandId, InlineContent, LocalDate, MarkdownSplice, PropertyChange,
-    QueryView, QueryViewColumn, QueryViewFieldSort, QueryViewKind, QueryViewOptions, QueryViewSort,
-    SplitPlacement,
+    BlockContentSplice, CommandId, ContentRangeChange, InlineContent, LocalDate, MarkdownSplice,
+    PropertyChange, QueryView, QueryViewColumn, QueryViewFieldSort, QueryViewKind,
+    QueryViewOptions, QueryViewSort, SplitPlacement,
 };
 
 fn graph() -> GraphId {

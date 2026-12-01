@@ -1,6 +1,7 @@
 //! Loro-backed graph core and runtime contracts.
 
 mod archive;
+mod changes;
 #[cfg(test)]
 mod convergence_tests;
 mod core;
@@ -13,9 +14,8 @@ mod runtime;
 mod schema;
 mod server_graph;
 
-pub use core::{
-    CoreError, CoreExecution, GraphChangeSet, GraphCore, SCHEMA_VERSION, empty_version_vector,
-};
+pub use changes::GraphChangeSet;
+pub use core::{CoreError, CoreExecution, GraphCore, SCHEMA_VERSION, empty_version_vector};
 
 /// Server-only remote-update admission and disposable baseline adoption.
 ///

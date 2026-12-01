@@ -13,34 +13,32 @@ use crate::schema::{
 };
 use crate::{
     SemanticEvent,
+    changes::{ChangeTracker, ContentMappings, GraphChangeSet},
     document::validate_causal_document,
     policy::{self, NameIndex},
 };
 use domain::{
     BlockContentUpdate, BlockId, BlockSnapshot, Cardinality, Command, CommandEnvelope, CommandId,
-    CommandResult, ContentRangeChange, DefaultQueryId, DefaultQuerySnapshot, EntityId, EntityKind,
-    GraphChanges, GraphConflict, GraphId, GraphSettings, GraphSnapshot, GraphSummary,
-    HistoryEffect, HistoryScope, InlineContent, MAX_QUERY_SOURCE_BYTES, MAX_QUERY_VIEWS,
-    OUTLINE_FRAGMENT_KIND, OUTLINE_FRAGMENT_VERSION, OutlineFragment, OutlineFragmentItem,
-    OutlineFragmentPage, OutlineItem, OutlineOwner, OutlineSnapshot, PageDirectoryEntry, PageId,
-    PageReferenceSpan, PageSnapshot, PageSummary, PropertyBag, PropertyCopyPolicy,
-    PropertyDocument, PropertyDocumentHeader, PropertyError, PropertyField, PropertyKey,
-    PropertyOwner, PropertyTarget, PropertyType, PropertyValue, QUERY_DOCUMENT_SCHEMA,
-    QUERY_DOCUMENT_VERSION, QUERY_PROPERTY_KEY, QueryDefinition, QueryOwner, QueryPlan, QueryView,
-    QueryViewId, TagId, TagSnapshot, TagSummary, TextTarget, property_copy_policy,
-    validate_property_field, validate_property_target, validate_property_write,
+    CommandResult, DefaultQueryId, DefaultQuerySnapshot, EntityId, EntityKind, GraphChanges,
+    GraphConflict, GraphId, GraphSettings, GraphSnapshot, GraphSummary, HistoryEffect,
+    HistoryScope, InlineContent, MAX_QUERY_SOURCE_BYTES, MAX_QUERY_VIEWS, OUTLINE_FRAGMENT_KIND,
+    OUTLINE_FRAGMENT_VERSION, OutlineFragment, OutlineFragmentItem, OutlineFragmentPage,
+    OutlineItem, OutlineOwner, OutlineSnapshot, PageDirectoryEntry, PageId, PageReferenceSpan,
+    PageSnapshot, PageSummary, PropertyBag, PropertyCopyPolicy, PropertyDocument,
+    PropertyDocumentHeader, PropertyError, PropertyField, PropertyKey, PropertyOwner,
+    PropertyTarget, PropertyType, PropertyValue, QUERY_DOCUMENT_SCHEMA, QUERY_DOCUMENT_VERSION,
+    QUERY_PROPERTY_KEY, QueryDefinition, QueryOwner, QueryPlan, QueryView, QueryViewId, TagId,
+    TagSnapshot, TagSummary, TextTarget, property_copy_policy, validate_property_field,
+    validate_property_target, validate_property_write,
 };
 use loro::{
-    Container, ContainerID, ContainerTrait, ExportMode, ID, IdSpan, Index, LoroDoc,
-    LoroEncodeError, LoroError, LoroMap, LoroText, LoroTree, LoroValue, Subscription, TextDelta,
-    TreeID, TreeParentId, UndoManager, ValueOrContainer, VersionVector, event::Diff,
+    Container, ExportMode, ID, IdSpan, LoroDoc, LoroEncodeError, LoroError, LoroMap, LoroText,
+    LoroTree, LoroValue, TextDelta, TreeID, TreeParentId, UndoManager, ValueOrContainer,
+    VersionVector,
 };
 use query::{IndexChange, IndexDelta, IndexUnit, IndexUnitId, derive_plan_source};
 use sha2::{Digest, Sha256};
-use std::{
-    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
-    sync::{Arc, Mutex},
-};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use thiserror::Error;
 
 pub use domain::SCHEMA_VERSION;
@@ -268,95 +266,6 @@ impl MutationOutcome {
     }
 }
 
-/// Projection publication units affected by one local command or remote
-/// import. An unclassifiable relevant diff requests a safe full rebuild.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum GraphChangeSet {
-    Incremental {
-        pages: BTreeSet<PageId>,
-        tags: BTreeSet<TagId>,
-        /// Whether anything outside an outline changed: a header, a name, the
-        /// set of entities, or graph settings.
-        summary: bool,
-    },
-    Rebuild,
-}
-
-impl Default for GraphChangeSet {
-    fn default() -> Self {
-        Self::Incremental {
-            pages: BTreeSet::new(),
-            tags: BTreeSet::new(),
-            summary: false,
-        }
-    }
-}
-
-impl GraphChangeSet {
-    pub fn is_rebuild(&self) -> bool {
-        matches!(self, Self::Rebuild)
-    }
-
-    pub fn pages(&self) -> Option<&BTreeSet<PageId>> {
-        match self {
-            Self::Incremental { pages, .. } => Some(pages),
-            Self::Rebuild => None,
-        }
-    }
-
-    pub fn tags(&self) -> Option<&BTreeSet<TagId>> {
-        match self {
-            Self::Incremental { tags, .. } => Some(tags),
-            Self::Rebuild => None,
-        }
-    }
-
-    fn require_rebuild(&mut self) {
-        *self = Self::Rebuild;
-    }
-
-    fn include_page(&mut self, page: PageId) {
-        if let Self::Incremental { pages, .. } = self {
-            pages.insert(page);
-        }
-    }
-
-    fn include_tag(&mut self, tag: TagId) {
-        if let Self::Incremental { tags, .. } = self {
-            tags.insert(tag);
-        }
-    }
-
-    fn include_summary(&mut self) {
-        if let Self::Incremental { summary, .. } = self {
-            *summary = true;
-        }
-    }
-
-    fn changes_summary(&self) -> bool {
-        match self {
-            Self::Incremental { summary, .. } => *summary,
-            Self::Rebuild => true,
-        }
-    }
-}
-
-type ContentMappings = BTreeMap<(OutlineOwner, BlockId), Vec<ContentRangeChange>>;
-
-#[derive(Debug, Clone)]
-struct CapturedChange {
-    target: ContainerID,
-    path: Vec<(ContainerID, Index)>,
-    map_keys: Vec<String>,
-    text: Option<Vec<TextDelta>>,
-    unknown: bool,
-}
-
-struct ProjectionChangeTracker {
-    captured: Arc<Mutex<Vec<CapturedChange>>>,
-    subscription: Subscription,
-}
-
 pub struct GraphCore {
     graph_id: GraphId,
     doc: LoroDoc,
@@ -408,170 +317,6 @@ impl HistoryPlan {
             );
         }
         self.entry
-    }
-}
-
-impl ProjectionChangeTracker {
-    fn new(doc: &LoroDoc) -> Self {
-        let captured = Arc::new(Mutex::new(Vec::new()));
-        let callback_captured = Arc::clone(&captured);
-        let subscription = doc.subscribe_root(Arc::new(move |event| {
-            let mut batch = callback_captured
-                .lock()
-                .expect("projection change tracker mutex poisoned");
-            for change in event.events {
-                let map_keys = match &change.diff {
-                    Diff::Map(delta) => delta.updated.keys().map(|key| key.to_string()).collect(),
-                    _ => Vec::new(),
-                };
-                batch.push(CapturedChange {
-                    target: change.target.clone(),
-                    path: change.path.to_vec(),
-                    map_keys,
-                    text: match change.diff {
-                        Diff::Text(delta) => Some(delta.clone()),
-                        _ => None,
-                    },
-                    unknown: change.is_unknown,
-                });
-            }
-        }));
-        Self {
-            captured,
-            subscription,
-        }
-    }
-
-    /// `written` limits mappings to text containers an operation wrote; `None`
-    /// trusts every text event.
-    fn content_mappings(
-        &self,
-        doc: &LoroDoc,
-        written: Option<&HashSet<ContainerID>>,
-    ) -> ContentMappings {
-        let captured = self
-            .captured
-            .lock()
-            .expect("projection change tracker mutex poisoned");
-        let mut mappings = ContentMappings::new();
-        for change in captured.iter() {
-            let Some(delta) = &change.text else { continue };
-            if change.unknown
-                || !matches!(change.path.last(), Some((_, Index::Key(key))) if key.as_ref() == node::CONTENT)
-                || written.is_some_and(|written| !written.contains(&change.target))
-            {
-                continue;
-            }
-            let Some(block_id) = change.path.iter().find_map(|(_, index)| match index {
-                Index::Node(id) => BlockId::new(id.to_string()).ok(),
-                _ => None,
-            }) else {
-                continue;
-            };
-            let owner = change.path.iter().find_map(|(container, index)| {
-                let Index::Key(key) = index else { return None };
-                let record = entity::get(doc, key)?;
-                (record.container_id() == *container).then(|| record.owner())
-            });
-            let Some(owner) = owner else { continue };
-            let mapping = mappings.entry((owner, block_id)).or_default();
-            // The Rust `loro` dependency does not enable loro-internal's `wasm`
-            // feature: event positions are Unicode scalars on both platforms.
-            let mut index = 0;
-            for part in delta {
-                match part {
-                    TextDelta::Retain { retain, .. } => index += retain,
-                    TextDelta::Insert { insert, .. } => {
-                        let length = insert.chars().count();
-                        mapping.push(ContentRangeChange {
-                            index,
-                            delete: 0,
-                            insert: length,
-                        });
-                        index += length;
-                    }
-                    TextDelta::Delete { delete } => mapping.push(ContentRangeChange {
-                        index,
-                        delete: *delete,
-                        insert: 0,
-                    }),
-                }
-            }
-        }
-        mappings
-    }
-
-    fn finish(self, doc: &LoroDoc) -> GraphChangeSet {
-        drop(self.subscription);
-        let captured = self
-            .captured
-            .lock()
-            .expect("projection change tracker mutex poisoned");
-        let mut result = GraphChangeSet::default();
-        let roots = root::HOMES.map(|name| doc.get_map(name).id());
-        let created: BTreeSet<_> = captured
-            .iter()
-            .filter(|change| roots.contains(&change.target))
-            .flat_map(|change| change.map_keys.iter().cloned())
-            .collect();
-        for change in captured.iter() {
-            if change.unknown {
-                result.require_rebuild();
-                continue;
-            }
-            // Everything an outline holds lives under its entity's `outline` key:
-            // root map, then the entity record, then that key. The `updated-at`
-            // stamp every edit leaves on its document is not summary news either;
-            // like typing, it reaches the reader with the next summary read.
-            let in_outline = change
-                .path
-                .first()
-                .is_some_and(|(root, _)| roots.contains(root))
-                && matches!(change.path.get(2), Some((_, Index::Key(key))) if key.as_ref() == record::OUTLINE);
-            let stamp =
-                change.path.iter().any(
-                    |(_, index)| matches!(index, Index::Key(key) if key.as_ref() == builtin::UPDATED_AT),
-                ) || (!change.map_keys.is_empty()
-                    && change.map_keys.iter().all(|key| key == builtin::UPDATED_AT));
-            if !in_outline && !stamp {
-                result.include_summary();
-            }
-            if roots.contains(&change.target) {
-                for id in &change.map_keys {
-                    if let Some(record) = entity::get(doc, id) {
-                        match record.owner() {
-                            OutlineOwner::Page { id } => result.include_page(id),
-                            OutlineOwner::Tag { id } => result.include_tag(id),
-                        }
-                    } else {
-                        result.require_rebuild();
-                    }
-                }
-            }
-            if let Some((id, record)) = change.path.iter().find_map(|(container, index)| {
-                let Index::Key(key) = index else { return None };
-                let record = entity::get(doc, key)?;
-                (record.container_id() == *container).then_some((key.as_ref(), record))
-            }) {
-                let name_changed = (change.target == record.container_id()
-                    && change.map_keys.iter().any(|key| key == record::NAME))
-                    || record
-                        .title_text()
-                        .is_some_and(|text| text.id() == change.target);
-                if !created.contains(id)
-                    && (name_changed
-                        || (change.target == record.container_id()
-                            && change.map_keys.iter().any(|key| key == record::KIND)))
-                {
-                    result.require_rebuild();
-                }
-                match record.owner() {
-                    OutlineOwner::Page { id } => result.include_page(id),
-                    OutlineOwner::Tag { id } => result.include_tag(id),
-                }
-            }
-        }
-        result
     }
 }
 
@@ -737,7 +482,7 @@ impl GraphCore {
         let mut outcome = MutationOutcome::default();
         let mut history_effect = None;
         let mut content_only = false;
-        let change_tracker = ProjectionChangeTracker::new(&self.doc);
+        let change_tracker = ChangeTracker::new(&self.doc);
 
         match &envelope.command {
             Command::Undo => {
@@ -984,7 +729,7 @@ impl GraphCore {
     ) -> Result<(GraphChangeSet, GraphChanges), CoreError> {
         self.validate_remote(update)?;
 
-        let change_tracker = ProjectionChangeTracker::new(&self.doc);
+        let change_tracker = ChangeTracker::new(&self.doc);
         self.doc.set_next_commit_origin("remote:import");
         let status = self.doc.import(update)?;
         if status.pending.is_some() {

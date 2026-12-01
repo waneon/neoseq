@@ -10,12 +10,13 @@ use crate::schema::{
     entity::{EntityRecord, KindRegister, Layout, RecordIssue},
     field::{self, Payload},
     keys::{builtin, inline, meta, node, record, root},
+    path::{self, Location, Within},
     query_doc::{self as stored_query, QueryDocIssue},
     raw::{map_i64, map_string},
 };
 use domain::{Cardinality, EntityKind, GraphId, PageId, PropertyType, TagId};
 use loro::{
-    Container, Index, LoroDoc, LoroMap, LoroText, LoroTree, LoroValue, TextDelta, TreeExternalDiff,
+    Container, LoroDoc, LoroMap, LoroText, LoroTree, LoroValue, TextDelta, TreeExternalDiff,
     TreeID, ValueOrContainer,
     event::{ContainerDiff, Diff, DiffEvent},
 };
@@ -76,57 +77,47 @@ impl CausalChanges {
         if change.is_unknown {
             return false;
         }
-        let key = |index: usize| match change.path.get(index) {
-            Some((_, Index::Key(key))) => Some(key.to_string()),
-            _ => None,
-        };
-        let Some(root) = key(0) else {
-            return false;
-        };
-        match root.as_str() {
-            root::META => self.metadata = true,
-            root::GRAPH_SETTINGS => self.settings = true,
-            _ => {
-                let Some(home) = root::HOMES.into_iter().find(|home| *home == root) else {
+        match path::locate(change.path) {
+            Location::Meta => self.metadata = true,
+            Location::Settings => self.settings = true,
+            Location::Home(home) => {
+                // The home map itself: documents added, replaced, or removed.
+                let Diff::Map(delta) = &change.diff else {
                     return false;
                 };
-                let Some(id) = key(1) else {
-                    // The home map itself: documents added, replaced, or removed.
-                    let Diff::Map(delta) = &change.diff else {
+                for (id, value) in &delta.updated {
+                    if value.is_none() {
                         return false;
-                    };
-                    for (id, value) in &delta.updated {
-                        if value.is_none() {
-                            return false;
-                        }
-                        self.documents.insert((home, id.to_string()));
                     }
-                    return true;
-                };
-                match (key(2).as_deref(), change.path.get(3)) {
-                    (None, _) => {
-                        self.documents.insert((home, id));
-                    }
-                    (Some(record::OUTLINE), None) => {
-                        // The tree itself: blocks created, moved, or deleted.
-                        let Diff::Tree(diff) = &change.diff else {
-                            return false;
-                        };
-                        for item in &diff.diff {
-                            if matches!(item.action, TreeExternalDiff::Create { .. }) {
-                                self.blocks.insert((home, id.clone(), item.target));
-                            }
-                        }
-                    }
-                    (Some(record::OUTLINE), Some((_, Index::Node(node)))) => {
-                        self.blocks.insert((home, id, *node));
-                    }
-                    (Some(record::OUTLINE), Some(_)) => return false,
-                    (Some(_), _) => {
-                        self.headers.insert((home, id));
-                    }
+                    self.documents.insert((home, id.to_string()));
                 }
             }
+            Location::Record {
+                home, id, within, ..
+            } => match within {
+                Within::Record => {
+                    self.documents.insert((home, id.to_owned()));
+                }
+                Within::Outline => {
+                    // The tree itself: blocks created, moved, or deleted.
+                    let Diff::Tree(diff) = &change.diff else {
+                        return false;
+                    };
+                    for item in &diff.diff {
+                        if matches!(item.action, TreeExternalDiff::Create { .. }) {
+                            self.blocks.insert((home, id.to_owned(), item.target));
+                        }
+                    }
+                }
+                Within::Block(block) | Within::BlockContent(block) => {
+                    self.blocks.insert((home, id.to_owned(), block));
+                }
+                Within::OutlineOther => return false,
+                Within::Field(_) => {
+                    self.headers.insert((home, id.to_owned()));
+                }
+            },
+            Location::Unclassified => return false,
         }
         true
     }
