@@ -5,14 +5,7 @@ import { addDays } from "../../entities/calendar";
 // without losing editor context.
 
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import { useNavigate } from "react-router";
-import {
-  deleteGraph,
-  graphConnection,
-  graphName,
-  renameGraph,
-  subscribeGraphDirectory,
-} from "../../core-port/directory";
+import { graphName, renameGraph, subscribeGraphDirectory } from "../../core-port/directory";
 import {
   availableTimezones,
   setConfiguredTimezone,
@@ -53,17 +46,16 @@ import { ThemePreview } from "./ThemePreview";
 import { DefaultQueriesSection } from "./DefaultQueries";
 import { ToneChoice } from "./ToneChoice";
 import { tonePresentation } from "../tasks/tone-presentation";
-import { Callout, ConfirmDialog, Dialog } from "../../ui/components";
+import { Callout, Dialog } from "../../ui/components";
 import { setTheme, storedTheme, subscribeTheme, type Theme } from "../../ui/theme";
 import { LOCAL_REPOSITORY_ID } from "../../repositories/directory";
-import { readAuthSession } from "../../sync/auth";
-import { deleteRemoteGraph, RemoteApiError } from "../../sync/api";
 import { Input } from "@/ui/shadcn/input";
 import { Button } from "@/ui/shadcn/button";
 import { MenuSelect } from "@/ui/menu-select";
 import { useNotify } from "../notify/context";
-import { useSession, useSessionSelector, useSessionState } from "../shell/session-context";
+import { useSession, useSessionState } from "../shell/session-context";
 import { ShortcutEditor } from "./ShortcutEditor";
+import { DangerSection } from "./DangerSection";
 import {
   LOCALE_DEFINITIONS,
   journalDateOptions,
@@ -802,123 +794,6 @@ function GraphSection({ repositoryId, graphId }: { repositoryId: string; graphId
             records: state.recovery.quarantined_records.join(", "),
           })}
         </Callout>
-      )}
-    </section>
-  );
-}
-
-function DangerSection({ repositoryId, graphId }: { repositoryId: string; graphId: string }) {
-  const navigate = useNavigate();
-  const session = useSession();
-  const { message } = useI18n();
-  const notify = useNotify();
-  const [confirmDelete, setConfirmDelete] = useState<"device" | "server" | null>(null);
-  const deleteButtonRef = useRef<HTMLButtonElement>(null);
-  const serverDeleteButtonRef = useRef<HTMLButtonElement>(null);
-  const deleteStarted = useRef(false);
-  const serverDeleted = useRef(false);
-  // Another tab holds the graph; deleting needs it closed there first.
-  const leased = useSessionSelector((state) => state.readonlyReason === "lease");
-  const local = repositoryId === LOCAL_REPOSITORY_ID;
-  const connection = graphConnection(repositoryId, graphId);
-  const server = confirmDelete === "server";
-
-  const closeConfirmation = () => {
-    setConfirmDelete(null);
-    // Once deletion has retired the owning session, the old graph surface is
-    // no longer a safe place to return to — whether the storage deletion
-    // succeeded or the user abandons a failed attempt.
-    if (deleteStarted.current) navigate("/");
-  };
-
-  return (
-    <section className="settings-section">
-      {/* Each irreversible act is one row: what it does on the left, the act on
-          the right. The confirmation names the graph again before anything goes. */}
-      <div className="settings-danger">
-        <div className="settings-danger-action">
-          <div className="settings-danger-text">
-            <h3>{message(local ? "graph.deleteTitle" : "graph.removeReplicaTitle")}</h3>
-            <p>
-              {message(local ? "settings.deleteDescription" : "settings.removeReplicaDescription")}
-            </p>
-          </div>
-          <Button
-            ref={deleteButtonRef}
-            variant="destructive"
-            data-testid="settings-delete-graph"
-            disabled={leased}
-            onClick={() => setConfirmDelete("device")}
-          >
-            {message(local ? "settings.deleteGraph" : "settings.removeReplica")}
-          </Button>
-        </div>
-        {connection?.role === "owner" && (
-          <div className="settings-danger-action">
-            <div className="settings-danger-text">
-              <h3>{message("graph.deleteServerTitle")}</h3>
-              <p>{message("settings.deleteServerDescription")}</p>
-            </div>
-            <Button
-              ref={serverDeleteButtonRef}
-              variant="destructive"
-              data-testid="settings-delete-server-graph"
-              disabled={leased || !readAuthSession(repositoryId)}
-              onClick={() => setConfirmDelete("server")}
-            >
-              {message("settings.deleteGraph")}
-            </Button>
-          </div>
-        )}
-      </div>
-      {confirmDelete && (
-        <ConfirmDialog
-          title={message(
-            server
-              ? "graph.deleteServerTitle"
-              : local
-                ? "graph.deleteTitle"
-                : "graph.removeReplicaTitle",
-          )}
-          cancelLabel={message("common.cancel")}
-          confirmLabel={message(
-            local || server ? "common.deleteForever" : "graph.removeReplicaAction",
-          )}
-          testId="settings-confirm-delete"
-          returnFocus={() => (server ? serverDeleteButtonRef.current : deleteButtonRef.current)}
-          onClose={closeConfirmation}
-          onConfirm={async () => {
-            if (server && !serverDeleted.current) {
-              const auth = readAuthSession(repositoryId);
-              if (!connection || !auth) throw new RemoteApiError(401, "sign in required");
-              await deleteRemoteGraph(connection.server_url, auth, graphId);
-              serverDeleted.current = true;
-            }
-            deleteStarted.current = true;
-            // Release the current graph's lease first, then perform the same
-            // durable deletion used by the graph picker. ConfirmDialog stays
-            // pending across both operations and closes only after success.
-            await session.close();
-            await deleteGraph(repositoryId, graphId);
-          }}
-          onConfirmError={(cause) =>
-            notify.failure(
-              message("failure.deleteGraph", { name: graphName(repositoryId, graphId) }),
-              cause,
-            )
-          }
-        >
-          {message(
-            server
-              ? "graph.deleteServerConfirm"
-              : local
-                ? "graph.deleteConfirm"
-                : "graph.removeReplicaConfirm",
-            {
-              name: graphName(repositoryId, graphId),
-            },
-          )}
-        </ConfirmDialog>
       )}
     </section>
   );
