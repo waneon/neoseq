@@ -286,7 +286,9 @@ The implementation expresses the actor boundary as the single-owner
 remote import, snapshot read, and subscription work on native and Wasm without
 exposing a lock or Loro container. The generic repository and clock ports have
 deterministic in-memory adapters; durable runtimes use the platform persistence
-boundary.
+boundary. In the browser, a TypeScript `GraphRuntime` in the Worker plays this
+role around the Wasm core, with a mailbox per open graph as its serialization
+boundary; see [`clients.md`](clients.md).
 
 Durable runtimes add a pending-write state. A command mutates the owned CRDT, but its
 semantic and `SavedLocally` events are withheld until append commits. On failure

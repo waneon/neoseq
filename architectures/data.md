@@ -241,7 +241,8 @@ Local-only graphs install a GC checkpoint after 128 uncompacted Tail records or
 advance are one transaction. Exactly the current and prior Base are retained.
 The metadata Tail counters describe only updates newer than the current Base;
 rows retained solely for the prior Base's fallback generation do not trigger
-another compaction.
+another compaction. The native and browser runtimes both decide from these
+counters after an append and never read the Tail back to decide.
 Tail rows covered by the current Base stay for its first generation so the prior
 Base remains usable; the next checkpoint reclaims the now-obsolete generation.
 Metadata reads, snapshot export, and checkpoint installation in this maintenance
@@ -256,6 +257,8 @@ snapshot that preserves causal history. Unacknowledged outbox entries pin their
 exact Tail payloads until server acknowledgement, even after both retained
 checkpoints cover them. Compaction preserves the live core, undo, epoch, and
 server provenance. Received bulk snapshots are durable imports into that core.
+The browser validates a remote update, appends it, and only then applies it, so
+storage never falls behind the document a session shows.
 
 The `sync-state` record distinguishes an arbitrary local checkpoint from a
 server-approved Base. Sync configuration does not create an update. A replica

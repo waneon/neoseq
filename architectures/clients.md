@@ -100,8 +100,26 @@ policy, and every acquired lease has a paired release.
 
 ## Browser Adapter
 
-`core-worker.ts` implements CorePort messaging on the main thread;
-`graph-worker.ts` owns Wasm and persistence. Transferable `ArrayBuffer`s carry
+`core-worker.ts` implements CorePort messaging on the main thread, and
+`graph-worker.ts` answers it inside the Worker. The Worker file only decodes
+messages and wires in IndexedDB, the clock, and test controls; the graph runtime
+itself lives in `graph-runtime/`:
+
+- `GraphRuntime` is one open graph. It owns the Wasm core, the update it has
+  applied but not yet stored, the event ring a session subscribes to, compaction,
+  the sync outbox and its acknowledgement, remote import, and Base replacement.
+- Recovery and archive installation are separate modules. They and the runtime
+  reach storage only through the `GraphRepository` interface, which
+  `IndexedDbGraphRepository` implements; the clock is injected the same way.
+- A host keeps the open graphs and gives each one a mailbox. Every request for a
+  graph runs in arrival order, whichever caller sent it, so a session's command
+  queue and its sync agent never interleave inside the runtime.
+
+Component tests run this same runtime over the real Wasm core and an in-memory
+repository with IndexedDB's semantics. Only the Worker message boundary and
+IndexedDB itself are left to the browser contract tier.
+
+Transferable `ArrayBuffer`s carry
 binary CRDT or archive data without cloning. Rust validates and decodes network
 messages once; generated discriminated unions remain typed across the Worker
 boundary. The Worker reads and encodes the next outbox entry and transfers its
