@@ -166,16 +166,21 @@ only separates them. An empty or whitespace-only needle matches nothing.
 Analysis must never turn punctuation into a wildcard.
 
 CorePort v5 makes authorship explicit rather than accepting two fields that can
-disagree:
+disagree, and asks the index for its vocabulary through the same operation:
 
 ```text
 query(graph_handle, {
-  kind: "built", plan: QueryPlan v2, today, budget
+  kind: "built", plan: QueryPlan v2, today, order_fields?, budget
 } | {
   kind: "raw_sparql", language: "sparql-1.1/neoseq-v1",
   source, bindings: Map<Variable, RdfTerm>, budget
-}) -> QueryResult (built | select | ask)
+} | {
+  kind: "catalog"
+}) -> QueryResult (built | select | ask | catalog)
 ```
+
+The query language name and the view sort limit are contract constants generated
+for both languages.
 
 The built compiler validates the complete plan grammar and constructs algebra
 directly; it never serializes or parses SPARQL. `today` resolves relative dates
@@ -188,10 +193,36 @@ Plans do not aggregate. The payload's `grain` field is fixed to `entity` so
 builds that also read summaries keep accepting every plan written now; a stored
 summary plan no longer reads and shows as unsupported.
 
+## Field Semantics and the Property Catalog
+
+The Rust core owns every fact about the data a query reads. One function,
+`plan::semantics`, answers for a subject and a field (a condition field or a
+column source) against a property catalog: the value kind, where that kind comes
+from, the cardinality, the operators a builder offers, the order semantics
+(ranked, number, date, boolean, text, or an entity's label, and where a missing
+value sorts), the declared choices, whether a result cell writes through it, and
+its moment companions. A subject without the field has no semantics, which is
+also the subject's field and column rule.
+
 A registry property has its declared type. A graph-defined property has none in
-the plan grammar: the compiler accepts any operator whose value shape is coherent
-and compares as the type the condition's value carries, matching the typed values
-the graph stores. The builder offers operators by the type the graph stores.
+the plan grammar. Validation and lowering ask the semantics without a catalog,
+so a plan means the same whatever the graph stores: the compiler accepts any
+operator whose value shape is coherent and compares as the type the condition's
+value carries. Result descriptors and the builder vocabulary ask with the
+index's catalog, so the builder offers, and a column orders by, the type the
+graph stores. A key stored with several types resolves to the type most of its
+values carry, with a fixed tie order; a key with no stored value is untyped and
+offered as text.
+
+The catalog is maintained beside the property postings, one entity at a time,
+so it follows incremental deltas and describes the whole graph rather than the
+outlines a client has loaded. It counts every stored key, from field markers and
+values alike, by value type; a tag default counts as a stored value of its key.
+A `catalog` request returns it with the vocabulary for every subject: each
+field and column with its semantics. The client shares one catalog answer per
+canonical revision across every mounted surface and keeps the previous one on
+screen while the next is read. TypeScript owns only locale facts: collation,
+labels, date formatting, and which fields a generic surface shows.
 
 A comparison matches only a subject that has the field's value: "is not",
 "does not contain", and "is unchecked" never match a subject without one. Only
@@ -204,9 +235,12 @@ typed-literal cells plus index revision/frontier. Entity IRIs are additionally
 decoded to typed entity references at the CorePort boundary.
 A built answer instead carries a descriptor and rows with explicit subject
 references and typed value vectors keyed by authored column ID. The descriptor
-contains the subject kind, column sources, authored labels, and moment
-companions. Compiler variables and string separators are private;
-the client never reconstructs column meaning from their spelling.
+contains the subject kind, column sources, authored labels, each column's field
+semantics, and moment companion IDs. A request's order fields are projected
+beside the columns, keyed by field ID, with the same semantics. Compiler
+variables and string separators are private; the client never reconstructs
+column meaning from their spelling, and infers an order only for raw SPARQL
+columns, which declare none.
 
 For example, a hand-authored raw request may bind `?today` and `?needle` as typed
 values:
@@ -289,21 +323,24 @@ replace a clean draft; they cannot overwrite newer unsaved input in the same
 view. When persistence catches up, the draft becomes clean and follows later
 remote edits again. Switching views adopts that view's own definition.
 
-Ordering semantics are derived rather than stored. The selected field, the
-property registry, and the graph's stored property types resolve to one semantic order: declared choices use their
-stored-value rank, numbers and dates use typed value order, references use their
-resolved label, and ordinary text uses text collation. Rendering is a separate
-projection, so a translated label cannot change a ranked order. A table compares
-typed value vectors. A block list first hydrates result owners and compares values
-from canonical block snapshots; repeated fields compare as semantically sorted
-vectors. Missing values remain last in either direction except task priority,
-where absence is the rank below Low. Equal rows use stable entity identity as the
-final tie-breaker.
+Ordering semantics are derived rather than stored, and the core declares them
+with each column and order field: declared choices use their stored-value rank,
+numbers and dates use typed value order, references use their resolved label,
+and ordinary text uses text collation. One client comparator runs that
+declaration with the reader's collator. Rendering is a separate projection, so a
+translated label cannot change a ranked order. A table compares its columns'
+typed value vectors. A block list compares the order fields the core projected
+for the same request; the request names the view's list order whatever its
+layout, so switching between table and list never changes the question. Repeated
+fields compare as semantically sorted vectors. Missing values remain last in
+either direction unless the field declares absence the rank below its lowest
+value, as task priority does. Equal rows keep the query's order, which is stable
+entity identity.
 
 Scheduled and deadline ordering compares the date, then its companion time of
 day, before applying the next sort term. Missing or invalid times remain last
-within the same date in either direction. Tables use the result descriptor's
-time companion; block lists read it from the canonical property bag.
+within the same date in either direction. Both renderers read the time from the
+companion the descriptor names.
 
 The compiled plan carries no order of its own beyond the subject, which is what
 a `LIMIT` cuts against: renderer ordering rearranges only the answer already
@@ -336,9 +373,10 @@ ordering, and transient resize state belong to the query view; no second table
 row or cell model reinterprets the answer.
 
 Query evaluation remains read-only. A builder-authored block result can be
-edited only when its column descriptor names a direct block field. The client combines the row's explicit subject,
-the descriptor, the property registry, and the current writable lease
-into an ephemeral edit binding. It never infers a write target from a variable
+edited only when its column descriptor names a direct block field: the core
+declares that in the column's semantics, from the registry's write placement.
+The client combines the row's explicit subject, that declaration, and the
+current writable lease into an ephemeral edit binding. It never infers a write target from a variable
 name, RDF datatype, or displayed value.
 
 Direct block content writes semantic content splices; direct writable properties use
@@ -454,6 +492,48 @@ time, scan/intermediate-solution, path-depth, memory, and cooperative
 cancellation budgets belong to production hardening before untrusted large
 graphs are enabled.
 
+## Code Structure
+
+The `query` crate is layered from data to answers:
+
+- `vocab`: namespaces, entity IRIs, and component encoding;
+- `projection`: Loro-to-RDF projection of one page or tag;
+- `index`: the graph index and its lifecycle, with `store` (streaming bulk load
+  and entity diffs), `maintenance` (incremental deltas), `text` (the analyzer
+  and trigram postings), `postings` (exact, presence, and ordered property
+  postings), and `catalog` (stored keys and their types);
+- `sandbox`: what algebra a query may contain, and its operator budget;
+- `accel`: the top-k and text-candidate rewrites, each followed by Oxigraph;
+- `exec` and `result`: evaluation, and the built answer's typed projection;
+- `plan`: `grammar` (the versioned shape and its structural rules),
+  `semantics`, `lower`, `project` (column predicates), and `date`.
+
+On the client, `entities/query-plan.ts` holds plan data and edits,
+`entities/query-vocabulary.ts` indexes the catalog answer, and
+`features/query` composes the surface: `definition.ts` (the draft as a pure
+reducer and its hook), `authority.ts` (the three write ports), `views.ts`
+(selection and the view collection), `layout.ts` (orders and column layout),
+`answer.ts` (the held frame, columns, hydration, and ordered rows),
+`ordering.ts` (the comparator), `edit-session.ts` and `edit.tsx` (the result
+edit's states and its hook), and the components that draw them. A stored plan is
+checked only for the shape the builder renders; the core is its validator.
+
+## Semantic Inconsistencies Kept
+
+These differences are user-visible today and are deliberately left as they are:
+
+- "contains" on a subject's text runs `neo:matchesText`, the normalized word
+  match, while "contains", "starts with", and "ends with" on a text property
+  compare lowercased characters, so punctuation matters only for properties.
+- A key stored only as a tag default is offered for blocks and pages, but a
+  condition reads `prop:` values, which tag defaults never are, so it matches
+  nothing until a subject stores the key itself.
+- `page` names the page that owns a block and is absent for blocks a tag owns,
+  while `ancestor` also reaches the tag above them.
+- A graph-defined property compares as the type of the operand, so "is" with a
+  number matches a stored number by value while "is" with text matches only an
+  identical string term.
+
 ## Verification
 
 - Projection fixtures cover entity relations, all property types, repeated
@@ -465,6 +545,12 @@ graphs are enabled.
 - Differential tests compare query rows from incrementally updated and clean indexes;
   native CorePort and browser E2E suites exercise the same public query shape.
 - Budget tests prove typed failure before partial rows are returned.
+- Accelerator tests compare accelerated and unaccelerated answers, including
+  integer bounds over stored doubles on graphs large enough to use top-k.
+- Semantics and catalog tests pin declared and stored typing, ranked absence,
+  moment companions, editability, and catalog upkeep across deltas; component
+  tests check that the builder offers a property stored only on an unloaded
+  page and that every offered condition is one the engine accepts.
 
 ## Upstream Basis
 

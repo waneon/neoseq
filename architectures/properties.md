@@ -34,11 +34,15 @@ properties; they may remove the complete field.
 ## Registry and Schema Ownership
 
 [`../contracts/property-registry.json`](../contracts/property-registry.json)
-defines shape, semantic ordering, placement, write access, and clipboard copy
-policy. Portable fields cross an outline clipboard fragment; lifecycle fields
-regenerate on the new node and deletion fields are omitted. Ordering is
-separate from presentation: `choice_order` makes the declared string choices an
-ordered domain while localized labels and picker placement remain client concerns.
+defines shape, semantic ordering, moment companions, placement, write access,
+and clipboard copy policy. Portable fields cross an outline clipboard fragment;
+lifecycle fields regenerate on the new node and deletion fields are omitted.
+Ordering is separate from presentation: `choice_order` makes the declared string
+choices an ordered domain, and its `missing` rank says whether a subject without
+a value sorts outside that domain (the default) or below its lowest value
+(`lowest`, which task priority declares). Localized labels and picker placement
+remain client concerns. The query core turns these declarations into the field
+semantics every query surface reads; neither language restates them.
 Known built-ins have a compiled
 domain schema. Unknown built-ins remain preserved and read-only; unknown
 `user.*` fields remain atomic and editable with their command-selected shape.
@@ -66,8 +70,10 @@ than an accident of history:
 
 - a **moment** is a `date` key (`builtin.task-scheduled`, `builtin.task-deadline`) plus
   an optional string companion holding `HH:MM`
-  (`builtin.task-scheduled-time`, `builtin.task-deadline-time`). The two are separate
-  facts and separate commands. Keeping the day a `date` is what keeps it comparable as
+  (`builtin.task-scheduled-time`, `builtin.task-deadline-time`). The registry declares
+  the pairing as the date key's `moment`, together with the status key that settles
+  it, so query results and the client's task lens read one declaration. The two are
+  separate facts and separate commands. Keeping the day a `date` is what keeps it comparable as
   `xsd:date` in the derived index; folding a time into that literal would make every
   date comparison in a user query ill-typed;
 - **recurrence** is `builtin.task-repeat`, a `<count><unit>` string the client

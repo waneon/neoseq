@@ -137,7 +137,7 @@ open_graph(locator) -> graph_handle + graph_summary
 execute(graph_handle, command) -> command_result + graph_changes + save_outcome
 read(graph_handle) -> graph_summary
 read_outline(graph_handle, page_or_tag_owner) -> outline_view
-query(graph_handle, built_plan | raw_sparql) -> built_result | select_result | ask_result
+query(graph_handle, built_plan | raw_sparql | catalog) -> built_result | select_result | ask_result | catalog_result
 subscribe(graph_handle, cursor) -> graph_events
 close_graph(graph_handle)
 ```
