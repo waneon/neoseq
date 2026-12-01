@@ -6,6 +6,12 @@ use query::{AuthoredQueryRequest, GraphIndex};
 use sync_protocol::{Message, decode, encode};
 use wasm_bindgen::prelude::*;
 
+mod effects;
+mod runtime;
+
+pub use effects::WasmEffect;
+pub use runtime::{WasmGraphRuntime, WasmRecovery};
+
 const SYNC_MAX_FRAME_BYTES: usize = 1_048_576;
 
 /// Keeps postcard and the versioned wire header in Rust, so browser clients do

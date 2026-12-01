@@ -2181,6 +2181,7 @@ dependencies = [
  "graph-archive",
  "graph-core",
  "query",
+ "serde",
  "serde_json",
  "sync-protocol",
  "wasm-bindgen",
