@@ -13,12 +13,10 @@ mod queries;
 mod structure;
 
 use super::*;
+use crate::project::*;
 use crate::schema::raw::as_text;
-use domain::{
-    BlockContentSplice, CommandId, ContentRangeChange, InlineContent, LocalDate, MarkdownSplice,
-    PropertyChange, QueryView, QueryViewColumn, QueryViewFieldSort, QueryViewKind,
-    QueryViewOptions, QueryViewSort, SplitPlacement,
-};
+use domain::*;
+use query::{IndexChange, IndexUnit, IndexUnitId};
 
 fn graph() -> GraphId {
     GraphId::new("test-graph").unwrap()

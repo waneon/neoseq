@@ -5,8 +5,8 @@ use self::transition::{CreationSlot, NormalizedTransition};
 use crate::schema::{
     self,
     entity::{self, EntityRecord},
-    field::{self, Payload},
-    keys::{builtin, inline, meta, node, record, root, settings},
+    field::{self},
+    keys::{builtin, meta, node, record, root, settings},
     query_doc::{self, replace_text},
     raw::{as_map, as_tree, child_map},
     walk,
@@ -16,27 +16,22 @@ use crate::{
     changes::{ChangeTracker, ContentMappings, GraphChangeSet},
     document::validate_causal_document,
     policy::{self, NameIndex},
+    project::{decode_bag, decode_query_document, derived_query_source, graph_settings_snapshot},
 };
 use domain::{
-    BlockContentUpdate, BlockId, BlockSnapshot, Cardinality, Command, CommandEnvelope, CommandId,
-    CommandResult, DefaultQueryId, DefaultQuerySnapshot, EntityId, EntityKind, GraphChanges,
-    GraphConflict, GraphId, GraphSettings, GraphSnapshot, GraphSummary, HistoryEffect,
-    HistoryScope, InlineContent, MAX_QUERY_SOURCE_BYTES, MAX_QUERY_VIEWS, OUTLINE_FRAGMENT_KIND,
-    OUTLINE_FRAGMENT_VERSION, OutlineFragment, OutlineFragmentItem, OutlineFragmentPage,
-    OutlineItem, OutlineOwner, OutlineSnapshot, PageDirectoryEntry, PageId, PageReferenceSpan,
-    PageSnapshot, PageSummary, PropertyBag, PropertyCopyPolicy, PropertyDocument,
-    PropertyDocumentHeader, PropertyError, PropertyField, PropertyKey, PropertyOwner,
+    BlockId, BlockSnapshot, Cardinality, Command, CommandEnvelope, CommandId, CommandResult,
+    DefaultQueryId, EntityId, EntityKind, GraphChanges, GraphId, HistoryEffect, HistoryScope,
+    MAX_QUERY_SOURCE_BYTES, OUTLINE_FRAGMENT_KIND, OUTLINE_FRAGMENT_VERSION, OutlineFragment,
+    OutlineFragmentItem, OutlineFragmentPage, OutlineItem, OutlineOwner, PageId,
+    PropertyCopyPolicy, PropertyDocument, PropertyError, PropertyKey, PropertyOwner,
     PropertyTarget, PropertyType, PropertyValue, QUERY_DOCUMENT_SCHEMA, QUERY_DOCUMENT_VERSION,
-    QUERY_PROPERTY_KEY, QueryDefinition, QueryOwner, QueryPlan, QueryView, QueryViewId, TagId,
-    TagSnapshot, TagSummary, TextTarget, property_copy_policy, validate_property_field,
-    validate_property_target, validate_property_write,
+    QUERY_PROPERTY_KEY, QueryDefinition, QueryOwner, QueryView, TagId, property_copy_policy,
+    validate_property_field, validate_property_write,
 };
 use loro::{
-    Container, ExportMode, ID, IdSpan, LoroDoc, LoroEncodeError, LoroError, LoroMap, LoroText,
-    LoroTree, LoroValue, TextDelta, TreeID, TreeParentId, UndoManager, ValueOrContainer,
-    VersionVector,
+    ExportMode, ID, IdSpan, LoroDoc, LoroEncodeError, LoroError, LoroMap, LoroText, LoroTree,
+    LoroValue, TreeID, TreeParentId, UndoManager, ValueOrContainer, VersionVector,
 };
-use query::{IndexChange, IndexDelta, IndexUnit, IndexUnitId, derive_plan_source};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use thiserror::Error;
@@ -50,18 +45,18 @@ pub fn empty_version_vector() -> Vec<u8> {
 const IDEMPOTENCY_CAPACITY: usize = 1024;
 
 #[derive(Debug)]
-enum PreparedCommandKind {
+pub(crate) enum PreparedCommandKind {
     Transition(Box<NormalizedTransition>),
     Batch { commands: Vec<Command> },
 }
 
 #[derive(Debug)]
-struct PreparedBatch {
+pub(crate) struct PreparedBatch {
     affected_outlines: Vec<OutlineOwner>,
 }
 
 #[derive(Debug)]
-struct PreparedCommand {
+pub(crate) struct PreparedCommand {
     kind: PreparedCommandKind,
     history: HistoryPlan,
 }
@@ -76,7 +71,7 @@ impl PreparedCommand {
 }
 
 #[derive(Debug, Clone)]
-struct HistoryEntry {
+pub(crate) struct HistoryEntry {
     scope: HistoryScope,
     affected_outlines: Vec<OutlineOwner>,
     undo_candidates: Vec<HistoryTarget>,
@@ -84,7 +79,7 @@ struct HistoryEntry {
 }
 
 #[derive(Debug, Clone)]
-enum HistoryTarget {
+pub(crate) enum HistoryTarget {
     Entity(EntityId),
     BlockPosition {
         owner: OutlineOwner,
@@ -94,21 +89,21 @@ enum HistoryTarget {
 }
 
 #[derive(Debug, Clone)]
-struct HistoryPlan {
+pub(crate) struct HistoryPlan {
     entry: HistoryEntry,
     redo_created_block: bool,
     redo_created_page: bool,
 }
 
 #[derive(Debug)]
-struct FragmentResolution {
+pub(crate) struct FragmentResolution {
     tags: BTreeMap<TagId, TagId>,
     pages: BTreeMap<PageId, PageId>,
     new_tags: Vec<(TagId, String)>,
     new_pages: Vec<(PageId, OutlineFragmentPage)>,
 }
 
-trait InsertableOutlineItem {
+pub(crate) trait InsertableOutlineItem {
     fn depth(&self) -> usize;
     fn markdown(&self) -> &str;
 }
@@ -133,7 +128,7 @@ impl InsertableOutlineItem for OutlineFragmentItem {
     }
 }
 
-struct OutlineInsertion<'a, T> {
+pub(crate) struct OutlineInsertion<'a, T> {
     owner: &'a OutlineOwner,
     parent: Option<&'a BlockId>,
     index: usize,
@@ -142,7 +137,7 @@ struct OutlineInsertion<'a, T> {
 }
 
 #[derive(Debug, Clone, Copy)]
-enum HistoryDirection {
+pub(crate) enum HistoryDirection {
     Undo,
     Redo,
 }
@@ -226,8 +221,8 @@ pub struct CoreExecution {
     pub update: Vec<u8>,
     pub semantic: SemanticEvent,
     pub changes: GraphChangeSet,
-    content_only: bool,
-    content_mappings: ContentMappings,
+    pub(crate) content_only: bool,
+    pub(crate) content_mappings: ContentMappings,
 }
 
 /// Mutation-local bookkeeping used while applying a prepared command.
@@ -236,7 +231,7 @@ pub struct CoreExecution {
 /// aggregation. It is deliberately not part of `CommandResult`: exported
 /// update bytes are the sole authority at the core boundary.
 #[derive(Debug, Default)]
-struct MutationOutcome {
+pub(crate) struct MutationOutcome {
     created_page: Option<PageId>,
     created_block: Option<BlockId>,
     created_tag: Option<TagId>,
@@ -267,8 +262,8 @@ impl MutationOutcome {
 }
 
 pub struct GraphCore {
-    graph_id: GraphId,
-    doc: LoroDoc,
+    pub(crate) graph_id: GraphId,
+    pub(crate) doc: LoroDoc,
     undo: UndoManager,
     command_results: BTreeMap<String, CommandResult>,
     command_order: VecDeque<String>,
@@ -449,7 +444,7 @@ impl GraphCore {
     /// prevents compensating undo/redo operations from leaking into the local
     /// causal frontier. The rare rejection deliberately starts a fresh history
     /// boundary because Loro's old stacks are bound to the discarded document.
-    fn restore_history_backup(&mut self, backup: LoroDoc) {
+    pub(crate) fn restore_history_backup(&mut self, backup: LoroDoc) {
         self.doc = backup;
         self.reset_local_history();
     }
@@ -639,78 +634,6 @@ impl GraphCore {
         })
     }
 
-    pub fn publication(&self, execution: &CoreExecution) -> GraphChanges {
-        let blocks = self.content_publication(&execution.content_mappings);
-        if execution.content_only && !blocks.is_empty() {
-            return GraphChanges::Content { blocks };
-        }
-        self.refresh_publication(&execution.changes, blocks)
-    }
-
-    fn refresh_publication(
-        &self,
-        changes: &GraphChangeSet,
-        blocks: Vec<BlockContentUpdate>,
-    ) -> GraphChanges {
-        let outlines = match changes {
-            GraphChangeSet::Rebuild => None,
-            GraphChangeSet::Incremental { pages, tags, .. } => Some(
-                pages
-                    .iter()
-                    .cloned()
-                    .map(|id| OutlineOwner::Page { id })
-                    .chain(tags.iter().cloned().map(|id| OutlineOwner::Tag { id }))
-                    .collect(),
-            ),
-        };
-        GraphChanges::Refresh {
-            outlines,
-            blocks,
-            summary: changes.changes_summary(),
-        }
-    }
-
-    fn content_publication(&self, mappings: &ContentMappings) -> Vec<BlockContentUpdate> {
-        let mut diagnostics = ProjectionDiagnostics::default();
-        mappings
-            .iter()
-            .filter_map(|((owner, block_id), mapping)| {
-                // A structural transaction may remove a text target after editing it.
-                let text = self.block_text(owner, block_id).ok()?;
-                let (markdown, page_references, content) = materialize_block_content(
-                    &text,
-                    &self.doc,
-                    block_id.as_str(),
-                    &mut diagnostics.quarantined,
-                );
-                let meta = self
-                    .outline(owner)
-                    .ok()?
-                    .get_meta(tree_id(block_id).ok()?)
-                    .ok()?;
-                let property_owner = PropertyOwner::Block {
-                    owner: owner.clone(),
-                    id: block_id.clone(),
-                };
-                let (properties, _) = project_bag_child(
-                    &meta,
-                    node::PROPERTIES,
-                    Some(&property_owner),
-                    &mut diagnostics,
-                );
-                Some(BlockContentUpdate {
-                    owner: owner.clone(),
-                    block_id: block_id.clone(),
-                    content,
-                    markdown,
-                    page_references,
-                    properties,
-                    mapping: mapping.clone(),
-                })
-            })
-            .collect()
-    }
-
     pub fn import_remote(&mut self, update: &[u8]) -> Result<(), CoreError> {
         self.import_remote_with_changes(update).map(|_| ())
     }
@@ -760,7 +683,10 @@ impl GraphCore {
         self.validated_remote_candidate_doc(update).map(|_| ())
     }
 
-    fn validated_remote_candidate_doc(&self, update: &[u8]) -> Result<LoroDoc, CoreError> {
+    pub(crate) fn validated_remote_candidate_doc(
+        &self,
+        update: &[u8],
+    ) -> Result<LoroDoc, CoreError> {
         // Validate on a deep fork first: a rejected remote update must not
         // partially enter the canonical document. A fork receives a new random
         // peer, so restore the live server/client peer before it can be adopted.
@@ -871,269 +797,6 @@ impl GraphCore {
         Ok(Some(self.doc.export(ExportMode::updates_in_range(spans))?))
     }
 
-    /// Projects the complete public graph and its diagnostics in one walk per
-    /// canonical entity. Snapshot and summary are views of this same result;
-    /// neither performs a second interpretation of CRDT state.
-    fn project_graph(&self, blocks: Blocks) -> Result<ProjectedGraph, CoreError> {
-        let mut diagnostics = ProjectionDiagnostics::default();
-        let mut tag_headers = BTreeMap::<TagId, (TagSummary, EntityRecord)>::new();
-        let mut page_directory = BTreeMap::<PageId, PageDirectoryEntry>::new();
-        let mut page_headers = BTreeMap::<PageId, (PageSnapshot, EntityRecord)>::new();
-        for (raw_id, entry) in entity::entries(&self.doc) {
-            let record = match entry {
-                Ok(record) => record,
-                Err(issue) => {
-                    diagnostics
-                        .quarantined
-                        .push(format!("page:{raw_id}:{}", issue.code()));
-                    continue;
-                }
-            };
-            if record.kind() == EntityKind::Tag
-                && let Some(summary) = project_tag_summary(&record, &mut diagnostics)
-            {
-                tag_headers.insert(record.tag_id(), (summary, record.clone()));
-            }
-            let Some(header) = project_page_header(&record, &self.doc, &mut diagnostics) else {
-                continue;
-            };
-            page_directory.insert(record.page_id(), header.directory);
-            if let Some(snapshot) = header.snapshot {
-                page_headers.insert(record.page_id(), (snapshot, record));
-            }
-        }
-        let mut tags = Vec::with_capacity(tag_headers.len());
-        for (tag_id, (summary, tag)) in tag_headers {
-            let owner = OutlineOwner::Tag { id: tag_id };
-            let outline = record_outline(&tag)?;
-            tags.push(TagSnapshot {
-                id: summary.id,
-                name: summary.name,
-                properties: summary.properties,
-                defaults: summary.defaults,
-                blocks: blocks.project(&self.doc, &outline, &owner, &mut diagnostics)?,
-            });
-        }
-
-        let mut pages = BTreeMap::new();
-        for (page_id, (mut snapshot, page)) in page_headers {
-            let owner = OutlineOwner::Page {
-                id: page_id.clone(),
-            };
-            let Some(outline) = page.outline() else {
-                diagnostics
-                    .quarantined
-                    .push(format!("page:{page_id}:outline:missing-or-invalid"));
-                pages.insert(page_id, snapshot);
-                continue;
-            };
-            snapshot.blocks = blocks.project(&self.doc, &outline, &owner, &mut diagnostics)?;
-            pages.insert(page_id, snapshot);
-        }
-
-        let ProjectedGraphSettings {
-            settings,
-            overflow_ids,
-            query_conflicts,
-        } = project_graph_settings(&self.doc)?;
-        diagnostics.query_conflicts.extend(query_conflicts);
-        diagnostics.sort();
-
-        let mut text_conflicts = page_title_limit_conflicts(
-            page_directory
-                .values()
-                .map(|page| (&page.id, page.title.as_str())),
-        );
-        text_conflicts.extend(diagnostics.text_conflicts);
-        let conflicts = projection_conflicts(
-            &NameIndex::build(&self.doc),
-            overflow_ids,
-            text_conflicts,
-            diagnostics.query_conflicts,
-        );
-
-        Ok(ProjectedGraph {
-            pages,
-            page_directory: page_directory.into_values().collect(),
-            tags,
-            settings,
-            conflicts,
-            quarantined: diagnostics.quarantined,
-        })
-    }
-
-    pub fn snapshot(&self) -> Result<GraphSnapshot, CoreError> {
-        let projection = self.project_graph(Blocks::Project)?;
-        Ok(GraphSnapshot {
-            schema_version: SCHEMA_VERSION,
-            graph_id: self.graph_id.clone(),
-            pages: projection.pages.into_values().collect(),
-            page_directory: projection.page_directory,
-            tags: projection.tags,
-            settings: projection.settings,
-            conflicts: projection.conflicts,
-            quarantined: projection.quarantined,
-        })
-    }
-
-    pub fn summary(&self) -> Result<GraphSummary, CoreError> {
-        let projection = self.project_graph(Blocks::CheckLimits)?;
-        Ok(GraphSummary {
-            schema_version: SCHEMA_VERSION,
-            graph_id: self.graph_id.clone(),
-            pages: projection
-                .pages
-                .into_values()
-                .map(|page| PageSummary {
-                    id: page.id,
-                    title: page.title,
-                    properties: page.properties,
-                    tags: page.tags,
-                })
-                .collect(),
-            page_directory: projection.page_directory,
-            tags: projection
-                .tags
-                .into_iter()
-                .map(|tag| TagSummary {
-                    id: tag.id,
-                    name: tag.name,
-                    properties: tag.properties,
-                    defaults: tag.defaults,
-                })
-                .collect(),
-            settings: projection.settings,
-            conflicts: projection.conflicts,
-            quarantined: projection.quarantined,
-        })
-    }
-
-    pub fn page_snapshot(&self, page_id: &PageId) -> Result<PageSnapshot, CoreError> {
-        let page = self.require_live_page(page_id)?;
-        let mut quarantined = Vec::new();
-        let mut snapshot = page_metadata(&page, &self.doc, &mut quarantined)
-            .ok_or_else(|| CoreError::PageDeleted(page_id.clone()))?;
-        snapshot.blocks = self
-            .outline_snapshot(&OutlineOwner::Page {
-                id: page_id.clone(),
-            })?
-            .blocks;
-        Ok(snapshot)
-    }
-
-    pub fn outline_snapshot(&self, owner: &OutlineOwner) -> Result<OutlineSnapshot, CoreError> {
-        self.require_live_outline_owner(owner)?;
-        let outline = self.outline(owner)?;
-        let mut quarantined = Vec::new();
-        let mut blocks = Vec::new();
-        for root in outline.roots() {
-            blocks.push(block_snapshot(
-                &outline,
-                root,
-                owner,
-                &self.doc,
-                &mut quarantined,
-            )?);
-        }
-        Ok(OutlineSnapshot {
-            owner: owner.clone(),
-            blocks,
-        })
-    }
-
-    /// Materializes only the projection units named by a change set. `None`
-    /// means the Loro diff could not be classified safely and the caller must
-    /// rebuild from a complete snapshot.
-    pub fn index_delta(&self, changes: &GraphChangeSet) -> Result<Option<IndexDelta>, CoreError> {
-        let GraphChangeSet::Incremental {
-            pages: affected_pages,
-            tags: affected_tags,
-            ..
-        } = changes
-        else {
-            return Ok(None);
-        };
-        let mut index_changes = Vec::with_capacity(affected_pages.len() + affected_tags.len());
-        for page_id in affected_pages {
-            match self.page_snapshot(page_id) {
-                Ok(page) => index_changes.push(IndexChange::Upsert(IndexUnit::Page(page))),
-                Err(CoreError::PageNotFound(_)) | Err(CoreError::PageDeleted(_)) => {
-                    index_changes.push(IndexChange::Remove(IndexUnitId::Page(page_id.clone())));
-                }
-                Err(error) => return Err(error),
-            }
-        }
-
-        for tag_id in affected_tags {
-            let mut quarantined = Vec::new();
-            if let Some(tag) = tag_snapshot_by_id(&self.doc, tag_id, &mut quarantined)? {
-                index_changes.push(IndexChange::Upsert(IndexUnit::Tag(tag)));
-            } else {
-                index_changes.push(IndexChange::Remove(IndexUnitId::Tag(tag_id.clone())));
-            }
-        }
-        Ok(Some(IndexDelta::new(self.frontier(), index_changes)))
-    }
-
-    /// Streams the validated projection units without materializing a complete
-    /// `GraphSnapshot`. Tags are emitted first, followed by live pages in ID
-    /// order; each page owns its complete visible block tree.
-    pub fn index_units(
-        &self,
-    ) -> Result<impl Iterator<Item = Result<IndexUnit, CoreError>> + '_, CoreError> {
-        let mut quarantined = Vec::new();
-        let tags = tag_snapshots(&self.doc, &mut quarantined)?;
-        let page_ids = entity::records(&self.doc)
-            .into_iter()
-            .map(|record| record.page_id())
-            .collect::<BTreeSet<_>>();
-
-        let tag_units = tags.into_iter().map(|tag| Ok(IndexUnit::Tag(tag)));
-        let page_units = page_ids.into_iter().filter_map(move |page_id| {
-            match self.projection_page_snapshot(&page_id) {
-                Ok(Some(page)) => Some(Ok(IndexUnit::Page(page))),
-                Ok(None) => None,
-                Err(error) => Some(Err(error)),
-            }
-        });
-        Ok(tag_units.chain(page_units))
-    }
-
-    fn projection_page_snapshot(
-        &self,
-        page_id: &PageId,
-    ) -> Result<Option<PageSnapshot>, CoreError> {
-        let page = self.require_page(page_id)?;
-        let mut quarantined = Vec::new();
-        let Some(mut snapshot) = page_metadata(&page, &self.doc, &mut quarantined) else {
-            return Ok(None);
-        };
-        let Some(outline) = page.outline() else {
-            return Ok(Some(snapshot));
-        };
-        for root in outline.roots() {
-            snapshot.blocks.push(block_snapshot(
-                &outline,
-                root,
-                &OutlineOwner::Page {
-                    id: page_id.clone(),
-                },
-                &self.doc,
-                &mut quarantined,
-            )?);
-        }
-        Ok(Some(snapshot))
-    }
-
-    pub fn canonical_json(&self) -> Result<String, CoreError> {
-        Ok(serde_json::to_string(&self.snapshot()?)?)
-    }
-
-    pub fn fingerprint(&self) -> Result<String, CoreError> {
-        let digest = Sha256::digest(self.canonical_json()?.as_bytes());
-        Ok(hex::encode(digest))
-    }
-
     pub fn frontier(&self) -> String {
         let mut ids = self
             .doc
@@ -1145,7 +808,7 @@ impl GraphCore {
         ids.join(",")
     }
 
-    fn remember(&mut self, id: &str, result: CommandResult) {
+    pub(crate) fn remember(&mut self, id: &str, result: CommandResult) {
         if self.command_results.contains_key(id) {
             return;
         }
@@ -1162,7 +825,7 @@ impl GraphCore {
     /// transaction will consume. User-rejectable checks and structural reads
     /// happen here exactly once; history and mutation never re-plan against a
     /// subtly different view of the document.
-    fn prepare(&self, command: &Command) -> Result<PreparedCommand, CoreError> {
+    pub(crate) fn prepare(&self, command: &Command) -> Result<PreparedCommand, CoreError> {
         match command {
             Command::Batch { commands } => {
                 if commands.is_empty() || commands.len() > policy::MAX_BATCH_COMMANDS {
@@ -1205,7 +868,7 @@ impl GraphCore {
         }
     }
 
-    fn prepare_batch(&self, commands: &[Command]) -> Result<PreparedBatch, CoreError> {
+    pub(crate) fn prepare_batch(&self, commands: &[Command]) -> Result<PreparedBatch, CoreError> {
         // Later steps may intentionally target an entity created by an earlier
         // one. Prepare and apply them against a disposable fork in order. Plans
         // may contain fork-local generated TreeIDs, so only portable history
@@ -1246,7 +909,7 @@ impl GraphCore {
         Ok(PreparedBatch { affected_outlines })
     }
 
-    fn validation_fork(&self) -> Result<Self, CoreError> {
+    pub(crate) fn validation_fork(&self) -> Result<Self, CoreError> {
         let doc = schema::doc::fork(&self.doc)?;
         let undo = local_undo(&doc);
         Ok(Self {
@@ -1260,7 +923,7 @@ impl GraphCore {
         })
     }
 
-    fn apply(
+    pub(crate) fn apply(
         &mut self,
         prepared: &PreparedCommand,
         now: &str,
@@ -1286,7 +949,7 @@ impl GraphCore {
             }
         }
     }
-    fn insert_outline_items<T>(
+    pub(crate) fn insert_outline_items<T>(
         &self,
         insertion: OutlineInsertion<'_, T>,
         now: &str,
@@ -1375,7 +1038,7 @@ impl GraphCore {
         Ok(last_created)
     }
 
-    fn touch_page(&self, page_id: &PageId, now: &str) -> Result<(), CoreError> {
+    pub(crate) fn touch_page(&self, page_id: &PageId, now: &str) -> Result<(), CoreError> {
         field::set_single(
             &self.page_properties(page_id)?,
             &key(builtin::UPDATED_AT),
@@ -1383,7 +1046,7 @@ impl GraphCore {
         )
     }
 
-    fn touch_block(
+    pub(crate) fn touch_block(
         &self,
         owner: &OutlineOwner,
         block_id: &BlockId,
@@ -1396,7 +1059,7 @@ impl GraphCore {
         )
     }
 
-    fn touch_tag(&self, tag_id: &TagId, now: &str) -> Result<(), CoreError> {
+    pub(crate) fn touch_tag(&self, tag_id: &TagId, now: &str) -> Result<(), CoreError> {
         field::set_single(
             &self.tag_bag(tag_id, node::PROPERTIES)?,
             &key(builtin::UPDATED_AT),
@@ -1404,14 +1067,18 @@ impl GraphCore {
         )
     }
 
-    fn touch_outline_owner(&self, owner: &OutlineOwner, now: &str) -> Result<(), CoreError> {
+    pub(crate) fn touch_outline_owner(
+        &self,
+        owner: &OutlineOwner,
+        now: &str,
+    ) -> Result<(), CoreError> {
         match owner {
             OutlineOwner::Page { id } => self.touch_page(id, now),
             OutlineOwner::Tag { id } => self.touch_tag(id, now),
         }
     }
 
-    fn ensure_page(
+    pub(crate) fn ensure_page(
         &self,
         page_id: &PageId,
         kind: &str,
@@ -1454,7 +1121,7 @@ impl GraphCore {
     /// copy keeps stable entity IDs, so it may contain a journal created under
     /// the source graph ID. Resolve the semantic journal date first to avoid
     /// creating a duplicate day after import.
-    fn journal_page_id(&self, date: &domain::LocalDate) -> PageId {
+    pub(crate) fn journal_page_id(&self, date: &domain::LocalDate) -> PageId {
         let mut matches = Vec::new();
         for record in entity::records(&self.doc) {
             let Some(properties) = record.properties() else {
@@ -1478,7 +1145,7 @@ impl GraphCore {
             .unwrap_or_else(|| PageId::journal(&self.graph_id, date))
     }
 
-    fn ensure_tag(
+    pub(crate) fn ensure_tag(
         &self,
         tag_id: &TagId,
         name: &str,
@@ -1493,7 +1160,10 @@ impl GraphCore {
         Ok(Some(tag_id.clone()))
     }
 
-    fn validate_outline_fragment(&self, fragment: &OutlineFragment) -> Result<(), CoreError> {
+    pub(crate) fn validate_outline_fragment(
+        &self,
+        fragment: &OutlineFragment,
+    ) -> Result<(), CoreError> {
         if fragment.kind != OUTLINE_FRAGMENT_KIND || fragment.version != OUTLINE_FRAGMENT_VERSION {
             return Err(CoreError::InvalidHierarchy(
                 "unsupported outline fragment".to_owned(),
@@ -1619,7 +1289,7 @@ impl GraphCore {
         Ok(())
     }
 
-    fn resolve_outline_fragment(
+    pub(crate) fn resolve_outline_fragment(
         &self,
         fragment: &OutlineFragment,
     ) -> Result<FragmentResolution, CoreError> {
@@ -1700,7 +1370,7 @@ impl GraphCore {
         })
     }
 
-    fn block_is_plain_empty(
+    pub(crate) fn block_is_plain_empty(
         &self,
         owner: &OutlineOwner,
         block_id: &BlockId,
@@ -1717,7 +1387,11 @@ impl GraphCore {
                 .all(|field| property_copy_policy(&field.key) != PropertyCopyPolicy::Portable))
     }
 
-    fn history_effect(&self, entry: &HistoryEntry, direction: HistoryDirection) -> HistoryEffect {
+    pub(crate) fn history_effect(
+        &self,
+        entry: &HistoryEntry,
+        direction: HistoryDirection,
+    ) -> HistoryEffect {
         let candidates = match direction {
             HistoryDirection::Undo => &entry.undo_candidates,
             HistoryDirection::Redo => &entry.redo_candidates,
@@ -1731,7 +1405,7 @@ impl GraphCore {
         }
     }
 
-    fn resolve_history_target(&self, target: &HistoryTarget) -> Option<EntityId> {
+    pub(crate) fn resolve_history_target(&self, target: &HistoryTarget) -> Option<EntityId> {
         match target {
             HistoryTarget::Entity(entity) => self.entity_is_live(entity).then(|| entity.clone()),
             HistoryTarget::BlockPosition {
@@ -1749,7 +1423,7 @@ impl GraphCore {
         }
     }
 
-    fn entity_is_live(&self, entity: &EntityId) -> bool {
+    pub(crate) fn entity_is_live(&self, entity: &EntityId) -> bool {
         match entity {
             EntityId::Page { id } => self.require_live_page(id).is_ok(),
             EntityId::Block { owner, id } => {
@@ -1759,7 +1433,7 @@ impl GraphCore {
         }
     }
 
-    fn move_blocks(
+    pub(crate) fn move_blocks(
         &self,
         block_ids: &[BlockId],
         owner: &OutlineOwner,
@@ -1782,31 +1456,41 @@ impl GraphCore {
         Ok(())
     }
 
-    fn require_page(&self, page_id: &PageId) -> Result<EntityRecord, CoreError> {
+    pub(crate) fn require_page(&self, page_id: &PageId) -> Result<EntityRecord, CoreError> {
         entity::get(&self.doc, page_id.as_str())
             .ok_or_else(|| CoreError::PageNotFound(page_id.clone()))
     }
 
-    fn require_live_page(&self, page_id: &PageId) -> Result<EntityRecord, CoreError> {
+    pub(crate) fn require_live_page(&self, page_id: &PageId) -> Result<EntityRecord, CoreError> {
         let page = self.require_page(page_id)?;
-        if policy::is_deleted(&record_node(&page)?.ensure_mergeable_map(node::PROPERTIES)?) {
+        if policy::is_deleted(
+            &page
+                .require_node()?
+                .ensure_mergeable_map(node::PROPERTIES)?,
+        ) {
             return Err(CoreError::PageDeleted(page_id.clone()));
         }
         Ok(page)
     }
 
-    fn outline(&self, owner: &OutlineOwner) -> Result<LoroTree, CoreError> {
-        record_outline(&self.require_outline_owner(owner)?)
+    pub(crate) fn outline(&self, owner: &OutlineOwner) -> Result<LoroTree, CoreError> {
+        self.require_outline_owner(owner)?.require_outline()
     }
 
-    fn require_outline_owner(&self, owner: &OutlineOwner) -> Result<EntityRecord, CoreError> {
+    pub(crate) fn require_outline_owner(
+        &self,
+        owner: &OutlineOwner,
+    ) -> Result<EntityRecord, CoreError> {
         match owner {
             OutlineOwner::Page { id } => self.require_page(id),
             OutlineOwner::Tag { id } => self.require_tag(id),
         }
     }
 
-    fn require_live_outline_owner(&self, owner: &OutlineOwner) -> Result<EntityRecord, CoreError> {
+    pub(crate) fn require_live_outline_owner(
+        &self,
+        owner: &OutlineOwner,
+    ) -> Result<EntityRecord, CoreError> {
         match owner {
             OutlineOwner::Page { id } => self.require_live_page(id),
             OutlineOwner::Tag { id } => {
@@ -1815,29 +1499,33 @@ impl GraphCore {
         }
     }
 
-    fn require_block(&self, owner: &OutlineOwner, block_id: &BlockId) -> Result<TreeID, CoreError> {
+    pub(crate) fn require_block(
+        &self,
+        owner: &OutlineOwner,
+        block_id: &BlockId,
+    ) -> Result<TreeID, CoreError> {
         let outline = self.outline(owner)?;
         require_block_in(&outline, block_id)
     }
 
-    fn page_properties(&self, page_id: &PageId) -> Result<LoroMap, CoreError> {
+    pub(crate) fn page_properties(&self, page_id: &PageId) -> Result<LoroMap, CoreError> {
         Ok(self
             .page_root(page_id)?
             .ensure_mergeable_map(node::PROPERTIES)?)
     }
 
-    fn page_root(&self, page_id: &PageId) -> Result<LoroMap, CoreError> {
-        record_node(&self.require_page(page_id)?)
+    pub(crate) fn page_root(&self, page_id: &PageId) -> Result<LoroMap, CoreError> {
+        self.require_page(page_id)?.require_node()
     }
 
-    fn require_tag(&self, tag_id: &TagId) -> Result<EntityRecord, CoreError> {
+    pub(crate) fn require_tag(&self, tag_id: &TagId) -> Result<EntityRecord, CoreError> {
         entity::get(&self.doc, tag_id.as_str())
             .ok_or_else(|| CoreError::TagNotFound(tag_id.clone()))
     }
 
-    fn require_live_tag(&self, tag_id: &TagId) -> Result<EntityRecord, CoreError> {
+    pub(crate) fn require_live_tag(&self, tag_id: &TagId) -> Result<EntityRecord, CoreError> {
         let tag = self.require_tag(tag_id)?;
-        if policy::is_deleted(&record_node(&tag)?.ensure_mergeable_map(node::PROPERTIES)?) {
+        if policy::is_deleted(&tag.require_node()?.ensure_mergeable_map(node::PROPERTIES)?) {
             return Err(CoreError::TagDeleted(tag_id.clone()));
         }
         if tag.kind() != EntityKind::Tag {
@@ -1846,38 +1534,46 @@ impl GraphCore {
         Ok(tag)
     }
 
-    fn tag_bag(&self, tag_id: &TagId, name: &str) -> Result<LoroMap, CoreError> {
+    pub(crate) fn tag_bag(&self, tag_id: &TagId, name: &str) -> Result<LoroMap, CoreError> {
         let record = self.require_tag(tag_id)?;
         let container = if name == node::PROPERTIES {
-            record_node(&record)?
+            record.require_node()?
         } else {
             record.map().clone()
         };
         Ok(container.ensure_mergeable_map(name)?)
     }
 
-    fn block_bag(&self, owner: &OutlineOwner, block_id: &BlockId) -> Result<LoroMap, CoreError> {
+    pub(crate) fn block_bag(
+        &self,
+        owner: &OutlineOwner,
+        block_id: &BlockId,
+    ) -> Result<LoroMap, CoreError> {
         let outline = self.outline(owner)?;
         Ok(outline
             .get_meta(require_block_in(&outline, block_id)?)?
             .ensure_mergeable_map(node::PROPERTIES)?)
     }
 
-    fn block_text(&self, owner: &OutlineOwner, block_id: &BlockId) -> Result<LoroText, CoreError> {
+    pub(crate) fn block_text(
+        &self,
+        owner: &OutlineOwner,
+        block_id: &BlockId,
+    ) -> Result<LoroText, CoreError> {
         let outline = self.outline(owner)?;
         Ok(outline
             .get_meta(require_block_in(&outline, block_id)?)?
             .ensure_mergeable_text(node::CONTENT)?)
     }
 
-    fn entity_bag(&self, entity: &EntityId) -> Result<LoroMap, CoreError> {
+    pub(crate) fn entity_bag(&self, entity: &EntityId) -> Result<LoroMap, CoreError> {
         match entity {
             EntityId::Page { id } => self.page_properties(id),
             EntityId::Block { owner, id } => self.block_bag(owner, id),
         }
     }
 
-    fn property_owner_bag(&self, owner: &PropertyOwner) -> Result<LoroMap, CoreError> {
+    pub(crate) fn property_owner_bag(&self, owner: &PropertyOwner) -> Result<LoroMap, CoreError> {
         match owner {
             PropertyOwner::Page { id } => self.page_properties(id),
             PropertyOwner::Block { owner, id } => self.block_bag(owner, id),
@@ -1886,14 +1582,14 @@ impl GraphCore {
         }
     }
 
-    fn require_default_query(&self, id: &DefaultQueryId) -> Result<LoroMap, CoreError> {
+    pub(crate) fn require_default_query(&self, id: &DefaultQueryId) -> Result<LoroMap, CoreError> {
         query_doc::require_default_queries(&self.doc)?;
         query_doc::default_query(&self.doc, id).ok_or_else(|| {
             CoreError::InvalidHierarchy(format!("default query does not exist: {id}"))
         })
     }
 
-    fn validate_query_owner(&self, owner: &QueryOwner) -> Result<(), CoreError> {
+    pub(crate) fn validate_query_owner(&self, owner: &QueryOwner) -> Result<(), CoreError> {
         if let QueryOwner::GraphDefault { default_query_id } = owner {
             self.require_default_query(default_query_id)?;
             return Ok(());
@@ -1906,7 +1602,10 @@ impl GraphCore {
         Ok(())
     }
 
-    fn require_query_document_for_owner(&self, owner: &QueryOwner) -> Result<LoroMap, CoreError> {
+    pub(crate) fn require_query_document_for_owner(
+        &self,
+        owner: &QueryOwner,
+    ) -> Result<LoroMap, CoreError> {
         match owner {
             QueryOwner::GraphDefault { default_query_id } => self
                 .require_default_query(default_query_id)
@@ -1926,7 +1625,10 @@ impl GraphCore {
         }
     }
 
-    fn ensure_query_document_for_owner(&self, owner: &QueryOwner) -> Result<LoroMap, CoreError> {
+    pub(crate) fn ensure_query_document_for_owner(
+        &self,
+        owner: &QueryOwner,
+    ) -> Result<LoroMap, CoreError> {
         match owner {
             QueryOwner::GraphDefault { .. } => self.require_query_document_for_owner(owner),
             _ => {
@@ -1937,12 +1639,12 @@ impl GraphCore {
         }
     }
 
-    fn query_document(&self, owner: &QueryOwner) -> Result<PropertyDocument, CoreError> {
+    pub(crate) fn query_document(&self, owner: &QueryOwner) -> Result<PropertyDocument, CoreError> {
         let document = self.require_query_document_for_owner(owner)?;
         decode_query_document(&document).map_err(CoreError::InvalidHierarchy)
     }
 
-    fn query_document_if_present(
+    pub(crate) fn query_document_if_present(
         &self,
         owner: &QueryOwner,
     ) -> Result<Option<PropertyDocument>, CoreError> {
@@ -1961,7 +1663,7 @@ impl GraphCore {
             .map_err(CoreError::InvalidHierarchy)
     }
 
-    fn entity_tags(&self, entity: &EntityId) -> Result<LoroMap, CoreError> {
+    pub(crate) fn entity_tags(&self, entity: &EntityId) -> Result<LoroMap, CoreError> {
         match entity {
             EntityId::Page { id } => {
                 Ok(self.page_root(id)?.ensure_mergeable_map(node::TAG_REFS)?)
@@ -1975,7 +1677,7 @@ impl GraphCore {
         }
     }
 
-    fn validate_entity(&self, entity: &EntityId) -> Result<(), CoreError> {
+    pub(crate) fn validate_entity(&self, entity: &EntityId) -> Result<(), CoreError> {
         match entity {
             EntityId::Page { id } => {
                 self.require_page(id)?;
@@ -1987,7 +1689,7 @@ impl GraphCore {
         Ok(())
     }
 
-    fn validate_property_owner(&self, owner: &PropertyOwner) -> Result<(), CoreError> {
+    pub(crate) fn validate_property_owner(&self, owner: &PropertyOwner) -> Result<(), CoreError> {
         match owner {
             PropertyOwner::Page { id } => {
                 self.require_page(id)?;
@@ -2116,21 +1818,6 @@ fn validate_default_query_title(value: &str) -> Result<(), CoreError> {
     }
 }
 
-/// Whether a tag reference names a live entity. Projection asks per
-/// reference, so its cost follows the outline rather than the graph.
-fn tag_is_live(doc: &LoroDoc, tag_id: &TagId) -> bool {
-    entity::get(doc, tag_id.as_str())
-        .and_then(|record| record.properties())
-        .is_some_and(|properties| !policy::is_deleted(&properties))
-}
-
-/// The directory title of one referenced page, read from that page alone.
-fn page_title(doc: &LoroDoc, page_id: &PageId) -> Option<String> {
-    let page = entity::get(doc, page_id.as_str())?;
-    project_page_header(&page, doc, &mut ProjectionDiagnostics::default())
-        .map(|header| header.directory.title)
-}
-
 fn ensure_page_name_available(
     doc: &LoroDoc,
     page_id: &PageId,
@@ -2153,40 +1840,6 @@ fn ensure_tag_name_available(doc: &LoroDoc, tag_id: &TagId, name: &str) -> Resul
         });
     }
     Ok(())
-}
-
-fn page_title_limit_conflicts<'a>(
-    pages: impl IntoIterator<Item = (&'a PageId, &'a str)>,
-) -> Vec<GraphConflict> {
-    pages
-        .into_iter()
-        .filter(|(_, title)| title.len() > policy::MAX_ENTITY_NAME_BYTES)
-        .map(|(page_id, title)| GraphConflict::TextLimitExceeded {
-            target: TextTarget::PageTitle {
-                page_id: page_id.clone(),
-            },
-            actual_bytes: title.len(),
-            limit: policy::MAX_ENTITY_NAME_BYTES,
-        })
-        .collect()
-}
-
-/// Combines conflicts after entity-name projection. Each input is already in
-/// canonical order, so the public conflict order is independent of map
-/// iteration order.
-fn projection_conflicts(
-    names: &NameIndex,
-    overflow_ids: Vec<DefaultQueryId>,
-    text_conflicts: Vec<GraphConflict>,
-    query_conflicts: Vec<GraphConflict>,
-) -> Vec<GraphConflict> {
-    let mut conflicts = names.duplicates();
-    if !overflow_ids.is_empty() {
-        conflicts.push(GraphConflict::DefaultQueryOverflow { overflow_ids });
-    }
-    conflicts.extend(text_conflicts);
-    conflicts.extend(query_conflicts);
-    conflicts
 }
 
 fn property_owner_target(owner: &PropertyOwner) -> PropertyTarget {
@@ -2212,7 +1865,7 @@ fn property_owner_from_query_owner(owner: &QueryOwner) -> Option<PropertyOwner> 
     }
 }
 
-fn query_owner_from_property_owner(owner: &PropertyOwner) -> Option<QueryOwner> {
+pub(crate) fn query_owner_from_property_owner(owner: &PropertyOwner) -> Option<QueryOwner> {
     match owner {
         PropertyOwner::Page { id } => Some(QueryOwner::Page { id: id.clone() }),
         PropertyOwner::Block { owner, id } => Some(QueryOwner::Block {
@@ -2232,7 +1885,7 @@ fn key(value: &str) -> PropertyKey {
 fn block_id(value: TreeID) -> BlockId {
     BlockId::new(value.to_string()).expect("Loro tree id")
 }
-fn tree_id(value: &BlockId) -> Result<TreeID, CoreError> {
+pub(crate) fn tree_id(value: &BlockId) -> Result<TreeID, CoreError> {
     TreeID::try_from(value.as_str()).map_err(CoreError::Loro)
 }
 
@@ -2387,15 +2040,6 @@ fn ensure_query_document(map: &LoroMap) -> Result<LoroMap, CoreError> {
     Ok(document)
 }
 
-fn derived_query_source(plan: &QueryPlan) -> Result<String, CoreError> {
-    let source = derive_plan_source(plan)
-        .map_err(|error| CoreError::Property(PropertyError::InvalidDocument(error.to_string())))?;
-    if source.len() > MAX_QUERY_SOURCE_BYTES {
-        return Err(CoreError::TextTooLong);
-    }
-    Ok(source)
-}
-
 fn normalized_query_definition(snapshot: &QueryDefinition) -> Result<QueryDefinition, CoreError> {
     if let Some(plan) = &snapshot.plan {
         let _ = derived_query_source(plan)?;
@@ -2419,764 +2063,6 @@ fn normalized_query_document(document: &PropertyDocument) -> Result<PropertyDocu
         .collect::<Result<_, _>>()?;
     normalized.validate()?;
     Ok(normalized)
-}
-
-struct ProjectedQueryDocument {
-    document: PropertyDocument,
-    overflow_ids: Vec<QueryViewId>,
-    unavailable_default: Option<(QueryViewId, QueryViewId)>,
-    source_overflows: Vec<(QueryViewId, usize)>,
-}
-
-fn append_query_projection_conflicts(
-    conflicts: &mut Vec<GraphConflict>,
-    owner: QueryOwner,
-    projection: &ProjectedQueryDocument,
-) {
-    if !projection.overflow_ids.is_empty() {
-        conflicts.push(GraphConflict::QueryViewOverflow {
-            owner: owner.clone(),
-            overflow_ids: projection.overflow_ids.clone(),
-        });
-    }
-    if let Some((requested_view_id, fallback_view_id)) = &projection.unavailable_default {
-        conflicts.push(GraphConflict::QueryDefaultViewUnavailable {
-            owner: owner.clone(),
-            requested_view_id: requested_view_id.clone(),
-            fallback_view_id: fallback_view_id.clone(),
-        });
-    }
-    for (view_id, actual_bytes) in &projection.source_overflows {
-        conflicts.push(GraphConflict::TextLimitExceeded {
-            target: TextTarget::QuerySource {
-                owner: owner.clone(),
-                view_id: view_id.clone(),
-            },
-            actual_bytes: *actual_bytes,
-            limit: MAX_QUERY_SOURCE_BYTES,
-        });
-    }
-}
-
-fn decode_query_document(document: &LoroMap) -> Result<PropertyDocument, String> {
-    Ok(project_query_document(document)?.document)
-}
-
-/// The lenient read of a stored document: the codec decides validity, and
-/// what a merge produced from valid writes becomes conflicts.
-fn project_query_document(document: &LoroMap) -> Result<ProjectedQueryDocument, String> {
-    let stored = query_doc::decode(document).map_err(|issue| issue.describe("query document"))?;
-    let requested_default_view_id = stored.default_view_id;
-    let mut decoded = stored.views;
-    for view in &mut decoded {
-        // A plan is the authority; its derived source is the explanation shown.
-        if let Some(plan) = &view.definition.plan
-            && let Ok(source) = derived_query_source(plan)
-        {
-            view.definition.source = source;
-        }
-    }
-    decoded.sort_by(|left, right| {
-        left.position
-            .cmp(&right.position)
-            .then_with(|| left.id.cmp(&right.id))
-    });
-    if decoded.is_empty() {
-        // Distinct locally valid removals can jointly delete every view. Keep
-        // reads total with an ephemeral, deterministic fallback; the raw
-        // tombstones and unavailable canonical selection stay untouched.
-        decoded.push(
-            PropertyDocument::default_query(String::new())
-                .views
-                .remove(0),
-        );
-    }
-    // Source length is not corruption: each branch can stay within budget
-    // while LoroText retains both insertions, so it is a projected conflict.
-    let source_overflows = decoded
-        .iter()
-        .filter(|view| view.definition.source.len() > MAX_QUERY_SOURCE_BYTES)
-        .map(|view| (view.id.clone(), view.definition.source.len()))
-        .collect();
-    let overflow = if decoded.len() > MAX_QUERY_VIEWS {
-        decoded.split_off(MAX_QUERY_VIEWS)
-    } else {
-        Vec::new()
-    };
-    let overflow_ids = overflow.into_iter().map(|view| view.id).collect();
-    let default_view_id = if decoded
-        .iter()
-        .any(|view| view.id == requested_default_view_id)
-    {
-        requested_default_view_id.clone()
-    } else {
-        decoded[0].id.clone()
-    };
-    let unavailable_default = (default_view_id != requested_default_view_id)
-        .then(|| (requested_default_view_id, default_view_id.clone()));
-    let snapshot = PropertyDocument {
-        schema: QUERY_DOCUMENT_SCHEMA.to_owned(),
-        version: QUERY_DOCUMENT_VERSION,
-        views: decoded,
-        default_view_id,
-    };
-    snapshot
-        .validate_structure()
-        .map_err(|error| error.to_string())?;
-    Ok(ProjectedQueryDocument {
-        document: snapshot,
-        overflow_ids,
-        unavailable_default,
-        source_overflows,
-    })
-}
-
-struct ProjectedGraphSettings {
-    settings: GraphSettings,
-    overflow_ids: Vec<DefaultQueryId>,
-    query_conflicts: Vec<GraphConflict>,
-}
-
-struct ProjectedGraph {
-    pages: BTreeMap<PageId, PageSnapshot>,
-    page_directory: Vec<PageDirectoryEntry>,
-    tags: Vec<TagSnapshot>,
-    settings: GraphSettings,
-    conflicts: Vec<GraphConflict>,
-    quarantined: Vec<String>,
-}
-
-#[derive(Default)]
-struct ProjectionDiagnostics {
-    quarantined: Vec<String>,
-    text_conflicts: Vec<GraphConflict>,
-    query_conflicts: Vec<GraphConflict>,
-}
-
-impl ProjectionDiagnostics {
-    fn sort(&mut self) {
-        self.quarantined.sort();
-        self.text_conflicts.sort_by_cached_key(conflict_sort_key);
-        self.query_conflicts.sort_by_cached_key(conflict_sort_key);
-    }
-}
-
-fn conflict_sort_key(conflict: &GraphConflict) -> String {
-    serde_json::to_string(conflict).expect("graph conflicts are always JSON-serializable")
-}
-
-/// Decodes every canonical entry, then bounds only the published projection.
-/// A merge may exceed the local creation limit; dropping those entries would
-/// lose valid CRDT operations, while rejecting them would break merge closure.
-fn project_graph_settings(doc: &LoroDoc) -> Result<ProjectedGraphSettings, CoreError> {
-    let mut visible = Vec::new();
-    let mut overflow_ids = Vec::new();
-    let mut query_conflicts = Vec::new();
-    let queries = query_doc::decode_default_queries(doc)
-        .map_err(|issue| issue.into_error("graph settings"))?;
-    for (index, stored) in queries.into_iter().enumerate() {
-        let query_projection =
-            project_query_document(&stored.document).map_err(CoreError::InvalidHierarchy)?;
-        append_query_projection_conflicts(
-            &mut query_conflicts,
-            QueryOwner::GraphDefault {
-                default_query_id: stored.id.clone(),
-            },
-            &query_projection,
-        );
-        if index < policy::MAX_DEFAULT_QUERIES {
-            visible.push(DefaultQuerySnapshot {
-                id: stored.id,
-                title: stored.title,
-                position: stored.position,
-                document: query_projection.document,
-            });
-        } else {
-            overflow_ids.push(stored.id);
-        }
-    }
-    Ok(ProjectedGraphSettings {
-        settings: GraphSettings {
-            default_queries: visible,
-        },
-        overflow_ids,
-        query_conflicts,
-    })
-}
-
-fn graph_settings_snapshot(doc: &LoroDoc) -> Result<GraphSettings, CoreError> {
-    Ok(project_graph_settings(doc)?.settings)
-}
-
-fn decode_bag(map: &LoroMap) -> (PropertyBag, Vec<String>) {
-    let mut ignored_query_conflicts = Vec::new();
-    decode_bag_with_owner(map, None, &mut ignored_query_conflicts)
-}
-
-fn project_bag_child(
-    parent: &LoroMap,
-    name: &str,
-    owner: Option<&PropertyOwner>,
-    diagnostics: &mut ProjectionDiagnostics,
-) -> (PropertyBag, Vec<String>) {
-    match child_map(parent, name) {
-        Some(map) => decode_bag_with_owner(&map, owner, &mut diagnostics.query_conflicts),
-        None => (
-            PropertyBag::new(),
-            vec![format!("property-bag:{name}:missing-or-invalid")],
-        ),
-    }
-}
-
-/// The properties bag of a node that may be missing.
-fn project_node_bag(
-    node: Option<&LoroMap>,
-    owner: Option<&PropertyOwner>,
-    diagnostics: &mut ProjectionDiagnostics,
-) -> (PropertyBag, Vec<String>) {
-    match node {
-        Some(node) => project_bag_child(node, node::PROPERTIES, owner, diagnostics),
-        None => (
-            PropertyBag::new(),
-            vec![format!(
-                "property-bag:{}:missing-or-invalid",
-                node::PROPERTIES
-            )],
-        ),
-    }
-}
-
-fn decode_bag_with_owner(
-    map: &LoroMap,
-    owner: Option<&PropertyOwner>,
-    query_conflicts: &mut Vec<GraphConflict>,
-) -> (PropertyBag, Vec<String>) {
-    let mut fields = BTreeMap::<PropertyKey, PropertyField>::new();
-    let mut issues = Vec::new();
-    map.for_each(|slot, value| {
-        let stored = match field::decode(slot, value) {
-            Ok(stored) => stored,
-            Err(issue) => {
-                issues.push(format!("property-slot:{slot}:{}", issue.code()));
-                return;
-            }
-        };
-        let key = stored.key.clone();
-        let mut projected = PropertyField {
-            key: key.clone(),
-            value_type: stored.shape.value_type,
-            cardinality: stored.shape.cardinality,
-            values: stored.values(),
-        };
-        if let Payload::Document(document) = &stored.payload {
-            match query_doc::header(document).ok().unzip() {
-                (Some(schema), Some(version))
-                    if schema != QUERY_DOCUMENT_SCHEMA || version != QUERY_DOCUMENT_VERSION =>
-                {
-                    projected.values =
-                        vec![PropertyValue::UnsupportedDocument(PropertyDocumentHeader {
-                            schema,
-                            version,
-                        })];
-                }
-                (Some(_), Some(_)) => {
-                    let Ok(projection) = project_query_document(document) else {
-                        issues.push(format!("property-slot:{slot}:invalid-document"));
-                        fields.insert(key, projected);
-                        return;
-                    };
-                    if let Some(owner) = owner.and_then(query_owner_from_property_owner) {
-                        append_query_projection_conflicts(query_conflicts, owner, &projection);
-                    }
-                    projected.values = vec![PropertyValue::Document(projection.document)];
-                }
-                _ => {
-                    issues.push(format!("property-slot:{slot}:invalid-document-header"));
-                    fields.insert(key, projected);
-                    return;
-                }
-            }
-        }
-        if validate_property_field(&projected).is_err() {
-            issues.push(format!("property-slot:{slot}:contract-violation"));
-            return;
-        }
-        projected
-            .values
-            .sort_by_key(|value| serde_json::to_string(value).unwrap_or_default());
-        fields.insert(key, projected);
-    });
-    issues.sort();
-    let fields = PropertyBag::try_from_fields(fields.into_values())
-        .expect("property fields decoded from distinct Loro map slots are valid and unique");
-    (fields, issues)
-}
-
-struct ProjectedPageHeader {
-    directory: PageDirectoryEntry,
-    snapshot: Option<PageSnapshot>,
-}
-
-fn project_page_header(
-    page: &EntityRecord,
-    doc: &LoroDoc,
-    diagnostics: &mut ProjectionDiagnostics,
-) -> Option<ProjectedPageHeader> {
-    let page_id = &page.page_id();
-    let title = page.name().unwrap_or_default();
-    if page.kind() == EntityKind::Tag {
-        let deleted = page
-            .properties()
-            .is_some_and(|bag| policy::is_deleted(&bag));
-        return Some(ProjectedPageHeader {
-            directory: PageDirectoryEntry {
-                id: page_id.clone(),
-                title,
-                journal_date: None,
-                deleted,
-            },
-            snapshot: None,
-        });
-    }
-    let property_owner = PropertyOwner::Page {
-        id: page_id.clone(),
-    };
-    let root = page.node();
-    let (mut properties, mut issues) =
-        project_node_bag(root.as_ref(), Some(&property_owner), diagnostics);
-    diagnostics.quarantined.append(&mut issues);
-    properties.retain(|entry| {
-        if validate_property_target(&entry.key, PropertyTarget::Page).is_ok()
-            || validate_property_target(&entry.key, PropertyTarget::TagMetadata).is_ok()
-        {
-            true
-        } else {
-            diagnostics.quarantined.push(format!(
-                "page:{page_id}:property:{}:invalid-target",
-                entry.key
-            ));
-            false
-        }
-    });
-    let deleted = root.as_ref().is_some_and(|node| {
-        child_map(node, node::PROPERTIES).is_some_and(|bag| policy::is_deleted(&bag))
-    });
-    let journal_date = properties
-        .get(builtin::JOURNAL_DATE)
-        .and_then(|field| field.values.first())
-        .and_then(|value| match value {
-            PropertyValue::Date(date) => Some(date.clone()),
-            _ => None,
-        });
-    let directory = PageDirectoryEntry {
-        id: page_id.clone(),
-        title: journal_date
-            .as_ref()
-            .map_or_else(|| title.clone(), ToString::to_string),
-        journal_date,
-        deleted,
-    };
-    let snapshot = if deleted {
-        None
-    } else {
-        Some(PageSnapshot {
-            id: page_id.clone(),
-            title,
-            properties,
-            tags: decode_tag_refs(
-                &root.unwrap_or_else(|| page.map().clone()),
-                &format!("page:{page_id}"),
-                doc,
-                &mut diagnostics.quarantined,
-            ),
-            blocks: Vec::new(),
-        })
-    };
-    Some(ProjectedPageHeader {
-        directory,
-        snapshot,
-    })
-}
-
-fn page_metadata(
-    page: &EntityRecord,
-    doc: &LoroDoc,
-    quarantined: &mut Vec<String>,
-) -> Option<PageSnapshot> {
-    let mut diagnostics = ProjectionDiagnostics::default();
-    let snapshot =
-        project_page_header(page, doc, &mut diagnostics).and_then(|header| header.snapshot);
-    quarantined.append(&mut diagnostics.quarantined);
-    snapshot
-}
-
-fn materialize_block_content(
-    text: &LoroText,
-    doc: &LoroDoc,
-    owner: &str,
-    quarantined: &mut Vec<String>,
-) -> (String, Vec<PageReferenceSpan>, Vec<InlineContent>) {
-    let mut markdown = String::new();
-    let mut references = Vec::new();
-    let mut content = Vec::new();
-    let mut plain = String::new();
-    let mut display_index = 0;
-    let mut logical_index = 0;
-
-    for segment in text.to_delta() {
-        let TextDelta::Insert { insert, attributes } = segment else {
-            quarantined.push(format!("{owner}:page-reference:invalid-delta"));
-            continue;
-        };
-        let marked_page = attributes
-            .as_ref()
-            .and_then(|attributes| attributes.get(inline::PAGE_REFERENCE_MARK))
-            .and_then(|value| match value {
-                LoroValue::String(value) => PageId::new(value.as_ref()).ok(),
-                _ => None,
-            });
-        if marked_page.is_some() && !insert.contains(inline::PAGE_REFERENCE_ATOM) {
-            quarantined.push(format!("{owner}:page-reference:mark-without-atom"));
-        }
-
-        for character in insert.chars() {
-            if character == inline::PAGE_REFERENCE_ATOM {
-                if let Some(page_id) = &marked_page {
-                    if !plain.is_empty() {
-                        content.push(InlineContent::Markdown {
-                            value: std::mem::take(&mut plain),
-                        });
-                    }
-                    content.push(InlineContent::PageReference {
-                        page_id: page_id.clone(),
-                    });
-                    let title = page_title(doc, page_id);
-                    let title = title.as_deref().unwrap_or_else(|| page_id.as_str());
-                    let source = format!("[[{title}]]");
-                    let length = source.chars().count();
-                    markdown.push_str(&source);
-                    references.push(PageReferenceSpan {
-                        start: display_index,
-                        end: display_index + length,
-                        index: logical_index,
-                        page_id: page_id.clone(),
-                    });
-                    display_index += length;
-                } else {
-                    markdown.push('\u{fffd}');
-                    plain.push('\u{fffd}');
-                    display_index += 1;
-                    quarantined.push(format!("{owner}:page-reference:invalid-atom"));
-                }
-            } else {
-                markdown.push(character);
-                plain.push(character);
-                display_index += 1;
-            }
-            logical_index += 1;
-        }
-    }
-
-    if !plain.is_empty() {
-        content.push(InlineContent::Markdown { value: plain });
-    }
-    (markdown, references, content)
-}
-
-fn tag_summaries(doc: &LoroDoc, quarantined: &mut Vec<String>) -> Vec<TagSummary> {
-    let mut snapshots = BTreeMap::new();
-    for record in entity::records_of(doc, EntityKind::Tag) {
-        if let Some(snapshot) = tag_summary(&record, quarantined) {
-            snapshots.insert(record.tag_id(), snapshot);
-        }
-    }
-    snapshots.into_values().collect()
-}
-
-/// A record's outline, ready for fractional-index moves.
-fn record_outline(record: &EntityRecord) -> Result<LoroTree, CoreError> {
-    let outline = record.outline().ok_or_else(|| {
-        CoreError::InvalidHierarchy("owner outline is missing or invalid".to_owned())
-    })?;
-    outline.enable_fractional_index(0);
-    Ok(outline)
-}
-
-/// The map holding a record's node fields.
-fn record_node(record: &EntityRecord) -> Result<LoroMap, CoreError> {
-    record
-        .node()
-        .ok_or_else(|| CoreError::InvalidHierarchy("document node is missing".to_owned()))
-}
-
-fn tag_snapshots(
-    doc: &LoroDoc,
-    quarantined: &mut Vec<String>,
-) -> Result<Vec<TagSnapshot>, CoreError> {
-    let mut snapshots = Vec::new();
-    for summary in tag_summaries(doc, quarantined) {
-        let tag = entity::get(doc, summary.id.as_str())
-            .ok_or_else(|| CoreError::TagNotFound(summary.id.clone()))?;
-        let mut blocks = Vec::new();
-        let outline = record_outline(&tag)?;
-        let owner = OutlineOwner::Tag {
-            id: summary.id.clone(),
-        };
-        for root in outline.roots() {
-            blocks.push(block_snapshot(&outline, root, &owner, doc, quarantined)?);
-        }
-        snapshots.push(TagSnapshot {
-            id: summary.id,
-            name: summary.name,
-            properties: summary.properties,
-            defaults: summary.defaults,
-            blocks,
-        });
-    }
-    Ok(snapshots)
-}
-
-fn tag_snapshot_by_id(
-    doc: &LoroDoc,
-    tag_id: &TagId,
-    quarantined: &mut Vec<String>,
-) -> Result<Option<TagSnapshot>, CoreError> {
-    let Some(tag) = entity::get(doc, tag_id.as_str()) else {
-        return Ok(None);
-    };
-    let Some(summary) = tag_summary(&tag, quarantined) else {
-        return Ok(None);
-    };
-    let mut blocks = Vec::new();
-    let outline = record_outline(&tag)?;
-    let owner = OutlineOwner::Tag { id: tag_id.clone() };
-    for root in outline.roots() {
-        blocks.push(block_snapshot(&outline, root, &owner, doc, quarantined)?);
-    }
-    Ok(Some(TagSnapshot {
-        id: summary.id,
-        name: summary.name,
-        properties: summary.properties,
-        defaults: summary.defaults,
-        blocks,
-    }))
-}
-
-fn project_tag_summary(
-    tag: &EntityRecord,
-    diagnostics: &mut ProjectionDiagnostics,
-) -> Option<TagSummary> {
-    if tag.kind() != EntityKind::Tag {
-        return None;
-    }
-    let tag_id = &tag.tag_id();
-    let Some(name) = tag.name() else {
-        diagnostics
-            .quarantined
-            .push(format!("tag:{tag_id}:missing-name"));
-        return None;
-    };
-    let property_owner = PropertyOwner::Tag {
-        tag_id: tag_id.clone(),
-    };
-    let (mut properties, mut issues) =
-        project_node_bag(tag.node().as_ref(), Some(&property_owner), diagnostics);
-    diagnostics.quarantined.append(&mut issues);
-    if tag.properties().is_some_and(|bag| policy::is_deleted(&bag)) {
-        return None;
-    }
-    properties
-        .retain(|entry| validate_property_target(&entry.key, PropertyTarget::TagMetadata).is_ok());
-    let default_owner = PropertyOwner::TagDefault {
-        tag_id: tag_id.clone(),
-    };
-    let (mut defaults, mut issues) = project_bag_child(
-        tag.map(),
-        record::DEFAULTS,
-        Some(&default_owner),
-        diagnostics,
-    );
-    diagnostics.quarantined.append(&mut issues);
-    defaults.retain(|field| {
-        validate_property_write(&field.key, PropertyTarget::TagDefault).is_ok()
-            && validate_property_field(field).is_ok()
-    });
-    Some(TagSummary {
-        id: tag_id.clone(),
-        name,
-        properties,
-        defaults,
-    })
-}
-
-fn tag_summary(tag: &EntityRecord, quarantined: &mut Vec<String>) -> Option<TagSummary> {
-    let mut diagnostics = ProjectionDiagnostics::default();
-    let summary = project_tag_summary(tag, &mut diagnostics);
-    quarantined.append(&mut diagnostics.quarantined);
-    summary
-}
-
-fn decode_tag_refs(
-    node: &LoroMap,
-    owner: &str,
-    doc: &LoroDoc,
-    quarantined: &mut Vec<String>,
-) -> Vec<TagId> {
-    let Some(refs) = child_map(node, node::TAG_REFS) else {
-        quarantined.push(format!("{owner}:tag-refs:missing-or-invalid"));
-        return Vec::new();
-    };
-    let mut tags = Vec::new();
-    refs.for_each(|raw_id, value| {
-        let valid = matches!(value, ValueOrContainer::Value(LoroValue::Bool(true)));
-        match (TagId::new(raw_id), valid) {
-            (Ok(tag_id), true) if tag_is_live(doc, &tag_id) => tags.push(tag_id),
-            (Ok(_), true) => quarantined.push(format!("{owner}:tag-ref:{raw_id}:dangling")),
-            _ => quarantined.push(format!("{owner}:tag-ref:{raw_id}:invalid")),
-        }
-    });
-    tags.sort();
-    tags
-}
-
-/// What a whole-graph projection does with each outline. A summary carries no
-/// blocks, but must still report every block whose text exceeds its limit.
-#[derive(Clone, Copy)]
-enum Blocks {
-    Project,
-    CheckLimits,
-}
-
-impl Blocks {
-    fn project(
-        self,
-        doc: &LoroDoc,
-        outline: &LoroTree,
-        owner: &OutlineOwner,
-        diagnostics: &mut ProjectionDiagnostics,
-    ) -> Result<Vec<BlockSnapshot>, CoreError> {
-        match self {
-            Self::Project => outline
-                .roots()
-                .into_iter()
-                .map(|root| project_block_snapshot(outline, root, owner, doc, diagnostics))
-                .collect(),
-            Self::CheckLimits => {
-                let mut pending = outline.roots();
-                while let Some(node) = pending.pop() {
-                    if let Ok(meta) = outline.get_meta(node)
-                        && let Some(ValueOrContainer::Container(Container::Text(text))) =
-                            meta.get(node::CONTENT)
-                    {
-                        diagnostics.text_conflicts.extend(block_text_limit(
-                            &text,
-                            owner,
-                            &block_id(node),
-                        ));
-                    }
-                    pending.extend(outline.children(node).unwrap_or_default());
-                }
-                Ok(Vec::new())
-            }
-        }
-    }
-}
-
-fn block_text_limit(text: &LoroText, owner: &OutlineOwner, id: &BlockId) -> Option<GraphConflict> {
-    let actual_bytes = text.len_utf8();
-    (actual_bytes > policy::MAX_BLOCK_TEXT_BYTES).then(|| GraphConflict::TextLimitExceeded {
-        target: TextTarget::BlockContent {
-            owner: owner.clone(),
-            block_id: id.clone(),
-        },
-        actual_bytes,
-        limit: policy::MAX_BLOCK_TEXT_BYTES,
-    })
-}
-
-fn block_snapshot(
-    outline: &LoroTree,
-    node: TreeID,
-    owner: &OutlineOwner,
-    doc: &LoroDoc,
-    quarantined: &mut Vec<String>,
-) -> Result<BlockSnapshot, CoreError> {
-    let mut diagnostics = ProjectionDiagnostics::default();
-    let snapshot = project_block_snapshot(outline, node, owner, doc, &mut diagnostics)?;
-    quarantined.append(&mut diagnostics.quarantined);
-    Ok(snapshot)
-}
-
-fn project_block_snapshot(
-    outline: &LoroTree,
-    node: TreeID,
-    owner: &OutlineOwner,
-    doc: &LoroDoc,
-    diagnostics: &mut ProjectionDiagnostics,
-) -> Result<BlockSnapshot, CoreError> {
-    let meta = outline.get_meta(node)?;
-    let id = block_id(node);
-    let (markdown, page_references, content) = match meta.get(node::CONTENT) {
-        Some(ValueOrContainer::Container(Container::Text(text))) => {
-            diagnostics
-                .text_conflicts
-                .extend(block_text_limit(&text, owner, &id));
-            materialize_block_content(
-                &text,
-                doc,
-                &format!("block:{node}"),
-                &mut diagnostics.quarantined,
-            )
-        }
-        _ => {
-            diagnostics
-                .quarantined
-                .push(format!("block:{node}:missing-content"));
-            (String::new(), Vec::new(), Vec::new())
-        }
-    };
-    let property_owner = PropertyOwner::Block {
-        owner: owner.clone(),
-        id: id.clone(),
-    };
-    let (mut properties, mut issues) =
-        project_bag_child(&meta, node::PROPERTIES, Some(&property_owner), diagnostics);
-    diagnostics.quarantined.append(&mut issues);
-    properties.retain(|entry| {
-        let valid = validate_property_target(&entry.key, PropertyTarget::Block).is_ok();
-        if !valid {
-            diagnostics.quarantined.push(format!(
-                "block:{node}:property:{}:invalid-target",
-                entry.key
-            ));
-        }
-        valid
-    });
-    let tags = decode_tag_refs(
-        &meta,
-        &format!("block:{node}"),
-        doc,
-        &mut diagnostics.quarantined,
-    );
-    let mut children = Vec::new();
-    for child in outline.children(node).unwrap_or_default() {
-        children.push(project_block_snapshot(
-            outline,
-            child,
-            owner,
-            doc,
-            diagnostics,
-        )?);
-    }
-    Ok(BlockSnapshot {
-        id,
-        content,
-        markdown,
-        page_references,
-        properties,
-        tags,
-        children,
-    })
 }
 
 fn node_has_tag(node: &LoroMap, tag_id: &TagId) -> bool {

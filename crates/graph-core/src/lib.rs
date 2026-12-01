@@ -10,6 +10,7 @@ mod document;
 mod merge_law_tests;
 mod persistence;
 mod policy;
+mod project;
 mod runtime;
 mod schema;
 mod server_graph;

@@ -156,6 +156,21 @@ impl EntityRecord {
         child_tree(&self.map, record::OUTLINE)
     }
 
+    /// The outline, ready for fractional-index moves.
+    pub(crate) fn require_outline(&self) -> Result<LoroTree, CoreError> {
+        let outline = self.outline().ok_or_else(|| {
+            CoreError::InvalidHierarchy("owner outline is missing or invalid".to_owned())
+        })?;
+        outline.enable_fractional_index(0);
+        Ok(outline)
+    }
+
+    /// The map holding the node fields.
+    pub(crate) fn require_node(&self) -> Result<LoroMap, CoreError> {
+        self.node()
+            .ok_or_else(|| CoreError::InvalidHierarchy("document node is missing".to_owned()))
+    }
+
     /// The schema-8 title text of a page-layout record.
     pub(crate) fn title_text(&self) -> Option<LoroText> {
         match self.layout() {

@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 /// metadata derived from them. Once an intent reaches this form, mutation,
 /// timestamps, history, and semantic events no longer interpret `Command`.
 #[derive(Debug)]
-pub(super) struct NormalizedTransition {
+pub(crate) struct NormalizedTransition {
     semantic: SemanticEvent,
     operations: Vec<PrimitiveOp>,
     footprint: TransitionFootprint,
@@ -40,7 +40,7 @@ pub(super) struct NormalizedTransition {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) enum CreationSlot {
+pub(crate) enum CreationSlot {
     Page,
     Block,
     Tag,
@@ -2116,7 +2116,7 @@ impl GraphCore {
                 PrimitiveOp::AssignKind { id, kind } => {
                     let record = self.require_page(id)?;
                     if record.kind() != *kind {
-                        let root = super::record_node(&record)?;
+                        let root = record.require_node()?;
                         root.ensure_mergeable_map(node::TAG_REFS)?;
                         record.map().ensure_mergeable_map(record::DEFAULTS)?;
                         let properties = root.ensure_mergeable_map(node::PROPERTIES)?;

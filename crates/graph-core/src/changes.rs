@@ -3,13 +3,20 @@
 //! The tracker records Loro events while a change is applied, and reads their
 //! paths through the one schema path classifier the import validator uses.
 
-use crate::schema::{
-    entity::{self, EntityRecord},
-    keys::{builtin, record},
-    path::{self, Location, Within},
-    walk::block_id,
+use crate::{
+    core::{CoreExecution, GraphCore, tree_id},
+    project::{ProjectionDiagnostics, materialize_block_content, project_bag_child},
+    schema::{
+        entity::{self, EntityRecord},
+        keys::{builtin, node, record},
+        path::{self, Location, Within},
+        walk::block_id,
+    },
 };
-use domain::{BlockId, ContentRangeChange, OutlineOwner, PageId, TagId};
+use domain::{
+    BlockContentUpdate, BlockId, ContentRangeChange, GraphChanges, OutlineOwner, PageId,
+    PropertyOwner, TagId,
+};
 use loro::{ContainerID, ContainerTrait, Index, LoroDoc, Subscription, TextDelta, event::Diff};
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
@@ -276,5 +283,82 @@ impl ChangeTracker {
             }
         }
         result
+    }
+}
+
+impl GraphCore {
+    pub fn publication(&self, execution: &CoreExecution) -> GraphChanges {
+        let blocks = self.content_publication(&execution.content_mappings);
+        if execution.content_only && !blocks.is_empty() {
+            return GraphChanges::Content { blocks };
+        }
+        self.refresh_publication(&execution.changes, blocks)
+    }
+
+    pub(crate) fn refresh_publication(
+        &self,
+        changes: &GraphChangeSet,
+        blocks: Vec<BlockContentUpdate>,
+    ) -> GraphChanges {
+        let outlines = match changes {
+            GraphChangeSet::Rebuild => None,
+            GraphChangeSet::Incremental { pages, tags, .. } => Some(
+                pages
+                    .iter()
+                    .cloned()
+                    .map(|id| OutlineOwner::Page { id })
+                    .chain(tags.iter().cloned().map(|id| OutlineOwner::Tag { id }))
+                    .collect(),
+            ),
+        };
+        GraphChanges::Refresh {
+            outlines,
+            blocks,
+            summary: changes.changes_summary(),
+        }
+    }
+
+    pub(crate) fn content_publication(
+        &self,
+        mappings: &ContentMappings,
+    ) -> Vec<BlockContentUpdate> {
+        let mut diagnostics = ProjectionDiagnostics::default();
+        mappings
+            .iter()
+            .filter_map(|((owner, block_id), mapping)| {
+                // A structural transaction may remove a text target after editing it.
+                let text = self.block_text(owner, block_id).ok()?;
+                let (markdown, page_references, content) = materialize_block_content(
+                    &text,
+                    &self.doc,
+                    block_id.as_str(),
+                    &mut diagnostics.quarantined,
+                );
+                let meta = self
+                    .outline(owner)
+                    .ok()?
+                    .get_meta(tree_id(block_id).ok()?)
+                    .ok()?;
+                let property_owner = PropertyOwner::Block {
+                    owner: owner.clone(),
+                    id: block_id.clone(),
+                };
+                let (properties, _) = project_bag_child(
+                    &meta,
+                    node::PROPERTIES,
+                    Some(&property_owner),
+                    &mut diagnostics,
+                );
+                Some(BlockContentUpdate {
+                    owner: owner.clone(),
+                    block_id: block_id.clone(),
+                    content,
+                    markdown,
+                    page_references,
+                    properties,
+                    mapping: mapping.clone(),
+                })
+            })
+            .collect()
     }
 }
