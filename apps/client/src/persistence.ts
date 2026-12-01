@@ -1,10 +1,38 @@
-import type {
-  CorePortErrorCode,
-  GraphLocatorDto,
-  StorageCapabilitiesDto,
-} from "./generated/core-port";
+import type { GraphLocatorDto, StorageCapabilitiesDto } from "./generated/core-port";
 import { SCHEMA_VERSION } from "./generated/graph-schema";
-import { sha256Hex } from "@/lib/crypto";
+import {
+  StorageError,
+  checksum,
+  graphStorageKey,
+  normalizeLocator,
+  type CheckpointRecord,
+  type GraphRepository,
+  type GraphStorageStats,
+  type MetadataRecord,
+  type OutboxRecord,
+  type QuarantineRecord,
+  type RepositoryHooks,
+  type ResolvedOutboxRecord,
+  type SyncStateRecord,
+  type UpdateRecord,
+} from "./graph-runtime/repository";
+
+export {
+  StorageError,
+  checksum,
+  graphStorageKey,
+  validChecksum,
+  type CheckpointRecord,
+  type GraphRepository,
+  type GraphStorageStats,
+  type MetadataRecord,
+  type OutboxRecord,
+  type QuarantineRecord,
+  type RecoveryReadStats,
+  type ResolvedOutboxRecord,
+  type SyncStateRecord,
+  type UpdateRecord,
+} from "./graph-runtime/repository";
 
 const DATABASE = "neoseq-local-v1";
 const VERSION = 2;
@@ -17,126 +45,17 @@ const STORES = {
   syncState: "sync-state",
 } as const;
 
-const LOCAL_REPOSITORY_ID = "local";
-
-/** IndexedDB v1 used the canonical graph id as every store's partition key.
- * Local records keep that key for continuity; remote replicas use a
- * repository-qualified partition without changing the persisted store shape. */
-export function graphStorageKey(locator: GraphLocatorDto): string {
-  const repositoryId = locator.repository_id || LOCAL_REPOSITORY_ID;
-  return repositoryId === LOCAL_REPOSITORY_ID
-    ? locator.graph_id
-    : `repository:${JSON.stringify([repositoryId, locator.graph_id])}`;
-}
-
-function normalizeLocator(
-  locator: Partial<GraphLocatorDto> | undefined,
-  fallbackGraphId = "",
-): GraphLocatorDto {
-  return {
-    repository_id: locator?.repository_id || LOCAL_REPOSITORY_ID,
-    graph_id: locator?.graph_id ?? fallbackGraphId,
-  };
-}
-
-export interface MetadataRecord {
-  graph_id: string;
-  locator: GraphLocatorDto;
-  /** Stable Loro peer identity for this browser replica. */
-  replica_id: number;
-  /** Server-coordinated history generation. Local-only graphs remain at zero. */
-  history_epoch: number;
-  schema_version: number;
-  next_sequence: number;
-  compacted_through: number;
-  checkpoint_bytes: number;
-  tail_bytes: number;
-  tail_count: number;
-  created_at: string;
-  updated_at: string;
-}
-
-export interface UpdateRecord {
-  graph_id: string;
-  local_sequence: number;
-  checksum: string;
-  payload: ArrayBuffer;
-  created_at: string;
-}
-
-export interface CheckpointRecord extends UpdateRecord {
-  schema_version: number;
-}
-
-export interface QuarantineRecord extends UpdateRecord {
-  export_handle: string;
-  record_kind: "update" | "checkpoint";
-  reason: string;
-}
-
-export interface OutboxRecord {
-  graph_id: string;
-  /** Lowercase SHA-256 of the referenced update payload. */
-  message_id: string;
-  local_sequence: number;
-  base_version_vector: ArrayBuffer;
-  /** Retained only for pre-v3 bootstrap records; current entries reference updates. */
-  payload?: ArrayBuffer;
-  created_at: string;
-}
-
-export interface ResolvedOutboxRecord extends OutboxRecord {
-  payload: ArrayBuffer;
-}
-
 interface InspectedOutboxRecord {
   persisted: OutboxRecord;
   resolved: ResolvedOutboxRecord;
   contentId: string;
 }
 
-export interface SyncStateRecord {
-  graph_id: string;
-  server_base?: boolean;
-  /** Retained only to recognize pre-v3 browser data during replacement sync. */
-  initialized?: boolean;
-}
-
-export interface GraphStorageStats {
-  checkpoint_bytes: number;
-  checkpoint_count: number;
-  update_bytes: number;
-  update_count: number;
-  outbox_bytes: number;
-  outbox_count: number;
-  compacted_through: number;
-}
-
-export interface RecoveryReadStats {
-  checkpoint_records: number;
-  checkpoint_bytes: number;
-  tail_records: number;
-  tail_bytes: number;
-}
-
-export interface PersistenceHooks {
-  before?(operation: "append" | "checkpoint"): void;
+export interface PersistenceHooks extends RepositoryHooks {
   beforeCommit?(transaction: IDBTransaction): void;
-  after?(operation: "append" | "checkpoint"): void;
-  afterRecoveryRead?(kind: "checkpoint" | "tail", records: number, bytes: number): void;
 }
 
-export class StorageError extends Error {
-  constructor(
-    public readonly code: CorePortErrorCode,
-    message: string,
-    public readonly retryable: boolean,
-  ) {
-    super(message);
-  }
-}
-
-export class IndexedDbGraphRepository {
+export class IndexedDbGraphRepository implements GraphRepository {
   constructor(private readonly hooks?: PersistenceHooks) {}
 
   async openGraph(
@@ -951,14 +870,6 @@ function mapDomError(error: DOMException | null): StorageError {
       true,
     );
   return new StorageError("storage_corrupt", error?.message ?? "IndexedDB operation failed", false);
-}
-
-export function checksum(payload: ArrayBuffer): Promise<string> {
-  return sha256Hex(payload);
-}
-
-export async function validChecksum(expected: string, payload: ArrayBuffer): Promise<boolean> {
-  return (await checksum(payload)) === expected;
 }
 
 function bySequence(left: { local_sequence: number }, right: { local_sequence: number }): number {

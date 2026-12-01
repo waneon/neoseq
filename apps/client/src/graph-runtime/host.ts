@@ -1,0 +1,116 @@
+// The open graphs of one adapter (one Worker, or one component-test port) and
+// the operations that need no open graph.
+
+import type {
+  CloseGraphResponse,
+  GraphLocatorDto,
+  OpenGraphRequest,
+  OpenGraphResponse,
+} from "../generated/core-port";
+import type { GraphMetadata, ImportedGraphArchive, PreparedGraphArchive } from "../core-worker";
+import type { Clock } from "./clock";
+import {
+  importArchive,
+  installArchive,
+  prepareArchive,
+  type ArchiveInstall,
+  type ArchiveSource,
+} from "./archive";
+import { failure } from "./errors";
+import { graphStorageKey, type GraphRepository } from "./repository";
+import { GraphRuntime } from "./runtime";
+
+export interface RuntimeEnvironment {
+  /** A repository for one open graph or one graph-less operation. */
+  repository(): GraphRepository;
+  clock: Clock;
+}
+
+export class GraphRuntimeHost {
+  private readonly runtimes = new Map<string, GraphRuntime>();
+
+  constructor(private readonly environment: RuntimeEnvironment) {}
+
+  async open(request: OpenGraphRequest): Promise<OpenGraphResponse> {
+    const handle = `local:${graphStorageKey(request.locator)}`;
+    return this.schedule(handle, async () => {
+      if (this.runtimes.has(handle)) {
+        throw failure("graph_already_open", "graph is already open", false);
+      }
+      const { runtime, opened } = await GraphRuntime.open(
+        request,
+        this.environment.repository(),
+        this.environment.clock,
+      );
+      this.runtimes.set(handle, runtime);
+      return { graph_handle: handle, ...opened };
+    });
+  }
+
+  /** Runs a job against one open graph. */
+  run<T>(handle: string, job: (runtime: GraphRuntime) => T | Promise<T>): Promise<T> {
+    return this.schedule(handle, () => job(this.require(handle)));
+  }
+
+  close(handle: string): Promise<CloseGraphResponse> {
+    return this.run(handle, async (runtime) => {
+      const closed = await runtime.close();
+      this.runtimes.delete(handle);
+      return closed;
+    });
+  }
+
+  release(handle: string): Promise<void> {
+    return this.run(handle, (runtime) => {
+      runtime.release();
+      this.runtimes.delete(handle);
+    });
+  }
+
+  /** The open runtime itself, for synchronous test inspection only. */
+  peek(handle: string): GraphRuntime {
+    return this.require(handle);
+  }
+
+  listGraphs(): Promise<GraphMetadata[]> {
+    return this.environment.repository().allMetadata();
+  }
+
+  async deleteGraph(locator: GraphLocatorDto): Promise<void> {
+    const storageKey = graphStorageKey(locator);
+    for (const runtime of this.runtimes.values()) {
+      if (runtime.storageKey === storageKey) {
+        throw failure("invalid_request", "close the graph before deleting it", false);
+      }
+    }
+    await this.environment.repository().deleteLocal(storageKey);
+  }
+
+  prepareArchive(source: ArchiveSource): Promise<PreparedGraphArchive> {
+    return prepareArchive(source, this.environment.clock);
+  }
+
+  installArchive(install: ArchiveInstall): Promise<void> {
+    return installArchive(install, this.environment.repository());
+  }
+
+  importArchive(source: ArchiveSource): Promise<ImportedGraphArchive> {
+    return importArchive(source, this.environment.repository(), this.environment.clock);
+  }
+
+  /** Frees every open core without maintenance, as terminating a Worker does. */
+  dispose(): void {
+    for (const runtime of this.runtimes.values()) runtime.release();
+    this.runtimes.clear();
+  }
+
+  private require(handle: string): GraphRuntime {
+    const runtime = this.runtimes.get(handle);
+    if (!runtime) throw failure("graph_not_open", "graph handle is not open", false);
+    return runtime;
+  }
+
+  private schedule<T>(_handle: string, job: () => T | Promise<T>): Promise<T> {
+    return Promise.resolve().then(job);
+  }
+}
