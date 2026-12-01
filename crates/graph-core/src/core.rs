@@ -4,19 +4,16 @@ mod transition;
 use self::transition::{CreationSlot, NormalizedTransition};
 use crate::schema::{
     self,
-    doc::GRAPH_SETTINGS_SCHEMA_VERSION,
     entity::{self, EntityRecord},
     field::{self, Payload},
-    keys::{builtin, inline, meta, node, query_doc, record, root, settings},
-    raw::{as_map, as_text, as_tree, child_map, child_text, map_bool, map_i64, map_string},
+    keys::{builtin, inline, meta, node, record, root, settings},
+    query_doc::{self, replace_text},
+    raw::{as_map, as_tree, child_map},
     walk,
 };
 use crate::{
     SemanticEvent,
-    document::{
-        QUERY_PLAN_STATE_VERSION, StoredPlanState, decode_query_plan_state,
-        validate_causal_document,
-    },
+    document::validate_causal_document,
     policy::{self, NameIndex},
 };
 use domain::{
@@ -30,9 +27,8 @@ use domain::{
     PropertyDocument, PropertyDocumentHeader, PropertyError, PropertyField, PropertyKey,
     PropertyOwner, PropertyTarget, PropertyType, PropertyValue, QUERY_DOCUMENT_SCHEMA,
     QUERY_DOCUMENT_VERSION, QUERY_PROPERTY_KEY, QueryDefinition, QueryOwner, QueryPlan, QueryView,
-    QueryViewColumn, QueryViewId, QueryViewKind, QueryViewOptions, TagId, TagSnapshot, TagSummary,
-    TextTarget, property_copy_policy, validate_property_field, validate_property_target,
-    validate_property_write,
+    QueryViewId, TagId, TagSnapshot, TagSummary, TextTarget, property_copy_policy,
+    validate_property_field, validate_property_target, validate_property_write,
 };
 use loro::{
     Container, ContainerID, ContainerTrait, ExportMode, ID, IdSpan, Index, LoroDoc,
@@ -1841,6 +1837,10 @@ impl GraphCore {
                         "outline fragment contains an unsupported document property".to_owned(),
                     ));
                 }
+                if let [PropertyValue::Document(document)] = field.values.as_slice() {
+                    // A plan's source must derive before the document is written.
+                    normalized_query_document(document)?;
+                }
                 for value in &field.values {
                     if let PropertyValue::Page(page_id) = value {
                         referenced_pages.insert(page_id.clone());
@@ -2142,18 +2142,10 @@ impl GraphCore {
     }
 
     fn require_default_query(&self, id: &DefaultQueryId) -> Result<LoroMap, CoreError> {
-        let entry = default_queries_map(&self.doc)?
-            .get(id.as_str())
-            .and_then(as_map)
-            .ok_or_else(|| {
-                CoreError::InvalidHierarchy(format!("default query does not exist: {id}"))
-            })?;
-        if map_bool(&entry, settings::ENTRY_DELETED) != Some(false) {
-            return Err(CoreError::InvalidHierarchy(format!(
-                "default query does not exist: {id}"
-            )));
-        }
-        Ok(entry)
+        query_doc::require_default_queries(&self.doc)?;
+        query_doc::default_query(&self.doc, id).ok_or_else(|| {
+            CoreError::InvalidHierarchy(format!("default query does not exist: {id}"))
+        })
     }
 
     fn validate_query_owner(&self, owner: &QueryOwner) -> Result<(), CoreError> {
@@ -2172,11 +2164,11 @@ impl GraphCore {
     fn require_query_document_for_owner(&self, owner: &QueryOwner) -> Result<LoroMap, CoreError> {
         match owner {
             QueryOwner::GraphDefault { default_query_id } => self
-                .require_default_query(default_query_id)?
-                .get(settings::ENTRY_DOCUMENT)
-                .and_then(as_map)
-                .ok_or_else(|| {
-                    CoreError::InvalidHierarchy("default query document is missing".to_owned())
+                .require_default_query(default_query_id)
+                .and_then(|entry| {
+                    child_map(&entry, settings::ENTRY_DOCUMENT).ok_or_else(|| {
+                        CoreError::InvalidHierarchy("default query document is missing".to_owned())
+                    })
                 }),
             _ => {
                 let property = property_owner_from_query_owner(owner)
@@ -2291,25 +2283,16 @@ fn rewrite_graph_scoped_query_iris(
         })
         .collect::<Result<Vec<_>, CoreError>>()?;
 
-    for owned in property_bags {
-        let Some(document) = field::document_in(&owned.bag, QUERY_PROPERTY_KEY) else {
+    for bag in property_bags {
+        let Some(document) = field::document_in(&bag, QUERY_PROPERTY_KEY) else {
             continue;
         };
         rewrite_query_document_iris(&document, &replacements)?;
     }
-    for query in graph_settings_snapshot(doc)?.default_queries {
-        let queries = default_queries_map(doc)?;
-        let entry = queries
-            .get(query.id.as_str())
-            .and_then(as_map)
-            .ok_or_else(|| CoreError::InvalidHierarchy("default query is missing".to_owned()))?;
-        let document = entry
-            .get(settings::ENTRY_DOCUMENT)
-            .and_then(as_map)
-            .ok_or_else(|| {
-                CoreError::InvalidHierarchy("default query document is missing".to_owned())
-            })?;
-        rewrite_query_document_iris(&document, &replacements)?;
+    let queries = query_doc::decode_default_queries(doc)
+        .map_err(|issue| issue.into_error("graph settings"))?;
+    for query in queries {
+        rewrite_query_document_iris(&query.document, &replacements)?;
     }
     Ok(())
 }
@@ -2318,28 +2301,11 @@ fn rewrite_query_document_iris(
     document: &LoroMap,
     replacements: &[(String, String)],
 ) -> Result<(), CoreError> {
-    if map_string(document, query_doc::SCHEMA).as_deref() != Some(QUERY_DOCUMENT_SCHEMA)
-        || map_i64(document, query_doc::VERSION) != Some(i64::from(QUERY_DOCUMENT_VERSION))
+    if query_doc::header(document) != Ok((QUERY_DOCUMENT_SCHEMA.to_owned(), QUERY_DOCUMENT_VERSION))
     {
         return Ok(());
     }
-    let Some(views) = child_map(document, query_doc::VIEWS) else {
-        return Ok(());
-    };
-    let mut sources = Vec::new();
-    views.for_each(|_, value| {
-        let Some(view) = as_map(value) else {
-            return;
-        };
-        let Some(definition) = child_map(&view, query_doc::VIEW_DEFINITION) else {
-            return;
-        };
-        let Some(source) = child_text(&definition, query_doc::SOURCE) else {
-            return;
-        };
-        sources.push(source);
-    });
-    for source in sources {
+    for source in query_doc::source_texts(document) {
         let current = source.to_string();
         let rewritten = replacements
             .iter()
@@ -2351,47 +2317,10 @@ fn rewrite_query_document_iris(
     Ok(())
 }
 
-struct StoredQueryDocument {
-    owner: Option<QueryOwner>,
-    document: LoroMap,
-}
-
-fn push_query_document(
-    documents: &mut Vec<StoredQueryDocument>,
-    bag: &LoroMap,
-    owner: Option<QueryOwner>,
-) {
-    if let Some(document) = field::document_in(bag, QUERY_PROPERTY_KEY) {
-        documents.push(StoredQueryDocument { owner, document });
-    }
-}
-
-/// Enumerates non-settings query documents with their stable semantic owner.
-/// Graph-default documents are projected once by `project_graph_settings`.
-fn stored_query_documents(doc: &LoroDoc) -> Vec<StoredQueryDocument> {
-    let mut documents = Vec::new();
-    for owned in walk::property_bags(doc) {
-        push_query_document(
-            &mut documents,
-            &owned.bag,
-            query_owner_from_property_owner(&owned.owner),
-        );
-    }
-    documents.sort_by(|a, b| a.owner.cmp(&b.owner));
-    documents
-}
-
-fn validate_current_query_documents(doc: &LoroDoc) -> Result<(), CoreError> {
-    for stored in stored_query_documents(doc) {
-        project_query_document(&stored.document).map_err(CoreError::InvalidHierarchy)?;
-    }
-    Ok(())
-}
-
+/// Validates a document a replica is about to adopt. The server room runs the
+/// same validation, scoped to what an update changed.
 pub(crate) fn verify_schema(doc: &LoroDoc, graph_id: &GraphId) -> Result<(), CoreError> {
-    validate_causal_document(doc, graph_id)?;
-    validate_current_graph_settings(doc)?;
-    validate_current_query_documents(doc)
+    validate_causal_document(doc, graph_id)
 }
 
 fn validate_outline_items<T: InsertableOutlineItem>(
@@ -2690,28 +2619,7 @@ fn write_query_document_snapshot(
 ) -> Result<(), CoreError> {
     let query_key = key(QUERY_PROPERTY_KEY);
     field::ensure(bag, &query_key, PropertyType::Document, Cardinality::Single)?;
-    write_query_document_map(&field::require_document(bag, &query_key)?, snapshot)
-}
-
-fn write_query_document_map(
-    document: &LoroMap,
-    snapshot: &PropertyDocument,
-) -> Result<(), CoreError> {
-    snapshot.validate()?;
-    document.insert(query_doc::SCHEMA, snapshot.schema.as_str())?;
-    document.insert(query_doc::VERSION, i64::from(snapshot.version))?;
-    document.insert(
-        query_doc::DEFAULT_VIEW_ID,
-        snapshot.default_view_id.as_str(),
-    )?;
-    let views = document.ensure_mergeable_map(query_doc::VIEWS)?;
-    for view_id in views.keys() {
-        views.delete(&view_id)?;
-    }
-    for view in &snapshot.views {
-        put_query_view(document, view)?;
-    }
-    Ok(())
+    query_doc::write_document(&field::require_document(bag, &query_key)?, snapshot)
 }
 
 fn initialize_lifecycle(properties: &LoroMap, now: &str) -> Result<(), CoreError> {
@@ -2720,94 +2628,18 @@ fn initialize_lifecycle(properties: &LoroMap, now: &str) -> Result<(), CoreError
     field::set_single(properties, &key(builtin::UPDATED_AT), &value)
 }
 
-fn replace_text(text: &LoroText, content: &str) -> Result<(), CoreError> {
-    if text.len_unicode() > 0 {
-        text.delete(0, text.len_unicode())?;
-    }
-    if !content.is_empty() {
-        text.insert(0, content)?;
-    }
-    Ok(())
-}
-
 fn ensure_query_document(map: &LoroMap) -> Result<LoroMap, CoreError> {
     let query_key = key(QUERY_PROPERTY_KEY);
     let created = !field::contains(map, &query_key);
     field::ensure(map, &query_key, PropertyType::Document, Cardinality::Single)?;
     let document = field::require_document(map, &query_key)?;
     if created {
-        document.insert(query_doc::SCHEMA, QUERY_DOCUMENT_SCHEMA)?;
-        document.insert(query_doc::VERSION, i64::from(QUERY_DOCUMENT_VERSION))?;
-        let defaults = PropertyDocument::default_query(String::new());
-        document.insert(
-            query_doc::DEFAULT_VIEW_ID,
-            defaults.default_view_id.as_str(),
-        )?;
-        for view in &defaults.views {
-            put_query_view(&document, view)?;
-        }
+        query_doc::write_document(&document, &PropertyDocument::default_query(String::new()))?;
     } else {
         let decoded = decode_query_document(&document).map_err(CoreError::InvalidHierarchy)?;
         decoded.validate()?;
     }
     Ok(document)
-}
-
-/// Writes the complete query authority with one LWW map operation.
-fn write_query_plan_state(definition: &LoroMap, plan: Option<&QueryPlan>) -> Result<(), CoreError> {
-    let state = plan.map_or(StoredPlanState::Raw, |plan| StoredPlanState::Built {
-        version: QUERY_PLAN_STATE_VERSION,
-        plan: plan.clone(),
-    });
-    definition.insert(query_doc::PLAN_STATE, serde_json::to_string(&state)?)?;
-    Ok(())
-}
-
-fn put_query_view(document: &LoroMap, view: &QueryView) -> Result<(), CoreError> {
-    let views = document.ensure_mergeable_map(query_doc::VIEWS)?;
-    let created = views.get(view.id.as_str()).is_none();
-    let stored = views.ensure_mergeable_map(view.id.as_str())?;
-    stored.insert(query_doc::VIEW_NAME, view.name.as_str())?;
-    stored.insert(
-        query_doc::VIEW_KIND,
-        match view.kind {
-            QueryViewKind::Table => query_doc::VIEW_KIND_TABLE,
-            QueryViewKind::List => query_doc::VIEW_KIND_LIST,
-        },
-    )?;
-    stored.insert(query_doc::VIEW_POSITION, i64::from(view.position))?;
-    stored.insert(
-        query_doc::VIEW_COLUMNS,
-        serde_json::to_string(&view.columns)?,
-    )?;
-    stored.insert(
-        query_doc::VIEW_OPTIONS,
-        serde_json::to_string(&view.options)?,
-    )?;
-    // Editing an existing view never clears its tombstone. A concurrent remove
-    // therefore wins over writes to the view's other fields; recreating a view
-    // uses a new stable ID.
-    if created {
-        stored.insert(query_doc::VIEW_DELETED, false)?;
-        write_query_definition(
-            &stored.ensure_mergeable_map(query_doc::VIEW_DEFINITION)?,
-            &view.definition,
-        )?;
-    }
-    Ok(())
-}
-
-fn write_query_definition(
-    definition: &LoroMap,
-    snapshot: &QueryDefinition,
-) -> Result<(), CoreError> {
-    let snapshot = normalized_query_definition(snapshot)?;
-    definition.insert(query_doc::LANGUAGE, snapshot.language.as_str())?;
-    replace_text(
-        &definition.ensure_mergeable_text(query_doc::SOURCE)?,
-        &snapshot.source,
-    )?;
-    write_query_plan_state(definition, snapshot.plan.as_ref())
 }
 
 fn derived_query_source(plan: &QueryPlan) -> Result<String, CoreError> {
@@ -2842,31 +2674,6 @@ fn normalized_query_document(document: &PropertyDocument) -> Result<PropertyDocu
         .collect::<Result<_, _>>()?;
     normalized.validate()?;
     Ok(normalized)
-}
-
-fn require_query_view(document: &LoroMap, view_id: &QueryViewId) -> Result<LoroMap, CoreError> {
-    let view = document
-        .get(query_doc::VIEWS)
-        .and_then(as_map)
-        .and_then(|views| views.get(view_id.as_str()))
-        .and_then(as_map)
-        .ok_or_else(|| PropertyError::InvalidDocument("query view does not exist".to_owned()))?;
-    if map_bool(&view, query_doc::VIEW_DELETED) == Some(true) {
-        return Err(PropertyError::InvalidDocument("query view does not exist".to_owned()).into());
-    }
-    Ok(view)
-}
-
-fn require_query_definition(
-    document: &LoroMap,
-    view_id: &QueryViewId,
-) -> Result<LoroMap, CoreError> {
-    require_query_view(document, view_id)?
-        .get(query_doc::VIEW_DEFINITION)
-        .and_then(as_map)
-        .ok_or_else(|| {
-            PropertyError::InvalidDocument("query view definition is missing".to_owned()).into()
-        })
 }
 
 struct ProjectedQueryDocument {
@@ -2910,87 +2717,19 @@ fn decode_query_document(document: &LoroMap) -> Result<PropertyDocument, String>
     Ok(project_query_document(document)?.document)
 }
 
+/// The lenient read of a stored document: the codec decides validity, and
+/// what a merge produced from valid writes becomes conflicts.
 fn project_query_document(document: &LoroMap) -> Result<ProjectedQueryDocument, String> {
-    let schema = map_string(document, query_doc::SCHEMA)
-        .ok_or_else(|| "query document schema is missing".to_owned())?;
-    let version = map_i64(document, query_doc::VERSION)
-        .and_then(|value| u32::try_from(value).ok())
-        .ok_or_else(|| "query document version is invalid".to_owned())?;
-    project_query_document_with(document, schema, version, |view, raw_id| {
-        read_query_definition(
-            &view
-                .get(query_doc::VIEW_DEFINITION)
-                .and_then(as_map)
-                .ok_or_else(|| format!("query view {raw_id} definition is missing"))?,
-            &format!("query view {raw_id}"),
-        )
-    })
-}
-
-fn project_query_document_with(
-    document: &LoroMap,
-    schema: String,
-    version: u32,
-    mut decode_definition: impl FnMut(&LoroMap, &str) -> Result<QueryDefinition, String>,
-) -> Result<ProjectedQueryDocument, String> {
-    let requested_default_view_id = QueryViewId::new(
-        map_string(document, query_doc::DEFAULT_VIEW_ID)
-            .ok_or_else(|| "query document default view is missing".to_owned())?,
-    )
-    .map_err(|error| error.to_string())?;
-    let views = document
-        .get(query_doc::VIEWS)
-        .and_then(as_map)
-        .ok_or_else(|| "query document views are missing".to_owned())?;
-    let mut decoded = Vec::new();
-    let mut issues = Vec::new();
-    views.for_each(|raw_id, value| {
-        let Some(view) = as_map(value) else {
-            issues.push(format!("query view {raw_id} is not a map"));
-            return;
-        };
-        if map_bool(&view, query_doc::VIEW_DELETED) == Some(true) {
-            return;
+    let stored = query_doc::decode(document).map_err(|issue| issue.describe("query document"))?;
+    let requested_default_view_id = stored.default_view_id;
+    let mut decoded = stored.views;
+    for view in &mut decoded {
+        // A plan is the authority; its derived source is the explanation shown.
+        if let Some(plan) = &view.definition.plan
+            && let Ok(source) = derived_query_source(plan)
+        {
+            view.definition.source = source;
         }
-        let parsed = (|| {
-            let id = QueryViewId::new(raw_id).map_err(|error| error.to_string())?;
-            let name = map_string(&view, query_doc::VIEW_NAME)
-                .ok_or_else(|| format!("query view {raw_id} name is missing"))?;
-            let definition = decode_definition(&view, raw_id)?;
-            let kind = match map_string(&view, query_doc::VIEW_KIND).as_deref() {
-                Some(query_doc::VIEW_KIND_TABLE) => QueryViewKind::Table,
-                Some(query_doc::VIEW_KIND_LIST) => QueryViewKind::List,
-                _ => return Err(format!("query view {raw_id} kind is invalid")),
-            };
-            let position = map_i64(&view, query_doc::VIEW_POSITION)
-                .and_then(|value| u32::try_from(value).ok())
-                .ok_or_else(|| format!("query view {raw_id} position is invalid"))?;
-            let columns = map_string(&view, query_doc::VIEW_COLUMNS)
-                .and_then(|value| serde_json::from_str::<Vec<QueryViewColumn>>(&value).ok())
-                .ok_or_else(|| format!("query view {raw_id} columns are invalid"))?;
-            // Presentation switches decode leniently: a view written by a peer
-            // that predates them, or by one that added a switch this build does
-            // not know, still opens on this build's defaults.
-            let options = map_string(&view, query_doc::VIEW_OPTIONS)
-                .and_then(|value| serde_json::from_str::<QueryViewOptions>(&value).ok())
-                .unwrap_or_default();
-            Ok(QueryView {
-                id,
-                name,
-                definition,
-                kind,
-                position,
-                columns,
-                options,
-            })
-        })();
-        match parsed {
-            Ok(view) => decoded.push(view),
-            Err(issue) => issues.push(issue),
-        }
-    });
-    if let Some(issue) = issues.into_iter().next() {
-        return Err(issue);
     }
     decoded.sort_by(|left, right| {
         left.position
@@ -3007,13 +2746,8 @@ fn project_query_document_with(
                 .remove(0),
         );
     }
-    // Shape corruption is never mergeable. Source length is different: each
-    // branch can stay within budget while LoroText retains both insertions, so
-    // it belongs to the conflict projection rather than import validation.
-    for view in &decoded {
-        view.validate_structure()
-            .map_err(|error| error.to_string())?;
-    }
+    // Source length is not corruption: each branch can stay within budget
+    // while LoroText retains both insertions, so it is a projected conflict.
     let source_overflows = decoded
         .iter()
         .filter(|view| view.definition.source.len() > MAX_QUERY_SOURCE_BYTES)
@@ -3036,8 +2770,8 @@ fn project_query_document_with(
     let unavailable_default = (default_view_id != requested_default_view_id)
         .then(|| (requested_default_view_id, default_view_id.clone()));
     let snapshot = PropertyDocument {
-        schema,
-        version,
+        schema: QUERY_DOCUMENT_SCHEMA.to_owned(),
+        version: QUERY_DOCUMENT_VERSION,
         views: decoded,
         default_view_id,
     };
@@ -3050,106 +2784,6 @@ fn project_query_document_with(
         unavailable_default,
         source_overflows,
     })
-}
-
-fn read_query_definition(map: &LoroMap, label: &str) -> Result<QueryDefinition, String> {
-    let language = map_string(map, query_doc::LANGUAGE)
-        .ok_or_else(|| format!("{label} language is missing"))?;
-    let raw_source = map
-        .get(query_doc::SOURCE)
-        .and_then(as_text)
-        .map(|text| text.to_string())
-        .ok_or_else(|| format!("{label} source is missing"))?;
-    let candidate = decode_query_plan_state(map, label).map_err(|error| error.to_string())?;
-    let (source, plan) = match candidate {
-        Some(plan) => (
-            derived_query_source(&plan).unwrap_or(raw_source),
-            Some(plan),
-        ),
-        None => (raw_source, None),
-    };
-    Ok(QueryDefinition {
-        source,
-        language,
-        plan,
-    })
-}
-
-fn default_queries_map(doc: &LoroDoc) -> Result<LoroMap, CoreError> {
-    let settings = doc.get_map(root::GRAPH_SETTINGS);
-    if map_i64(&settings, settings::SCHEMA_VERSION)
-        != Some(i64::from(GRAPH_SETTINGS_SCHEMA_VERSION))
-    {
-        return Err(CoreError::InvalidHierarchy(
-            "graph settings schema is missing or unsupported".to_owned(),
-        ));
-    }
-    settings
-        .get(settings::DEFAULT_QUERIES)
-        .and_then(as_map)
-        .ok_or_else(|| {
-            CoreError::InvalidHierarchy("graph default queries map is missing".to_owned())
-        })
-}
-
-struct StoredDefaultQuery {
-    id: DefaultQueryId,
-    title: String,
-    position: u32,
-    document: LoroMap,
-}
-
-fn stored_default_queries(doc: &LoroDoc) -> Result<Vec<StoredDefaultQuery>, CoreError> {
-    let queries = default_queries_map(doc)?;
-    let mut stored = Vec::new();
-    let mut issue = None;
-    queries.for_each(|raw_id, value| {
-        if issue.is_some() {
-            return;
-        }
-        let parsed = (|| {
-            let id = DefaultQueryId::new(raw_id).map_err(|error| error.to_string())?;
-            let entry =
-                as_map(value).ok_or_else(|| format!("default query {raw_id} is not a map"))?;
-            let deleted = map_bool(&entry, settings::ENTRY_DELETED)
-                .ok_or_else(|| format!("default query {raw_id} tombstone is missing"))?;
-            if deleted {
-                return Ok(None);
-            }
-            let title = map_string(&entry, settings::ENTRY_TITLE)
-                .ok_or_else(|| format!("default query {raw_id} title is missing"))?;
-            if title.chars().count() > policy::MAX_DEFAULT_QUERY_TITLE {
-                return Err(format!("default query {raw_id} title is too long"));
-            }
-            let position = map_i64(&entry, settings::ENTRY_POSITION)
-                .and_then(|value| u32::try_from(value).ok())
-                .ok_or_else(|| format!("default query {raw_id} position is invalid"))?;
-            let document = entry
-                .get(settings::ENTRY_DOCUMENT)
-                .and_then(as_map)
-                .ok_or_else(|| format!("default query {raw_id} document is missing"))?;
-            Ok(Some(StoredDefaultQuery {
-                id,
-                title,
-                position,
-                document,
-            }))
-        })();
-        match parsed {
-            Ok(Some(query)) => stored.push(query),
-            Ok(None) => {}
-            Err(error) => issue = Some(error),
-        }
-    });
-    if let Some(issue) = issue {
-        return Err(CoreError::InvalidHierarchy(issue));
-    }
-    stored.sort_by(|left, right| {
-        left.position
-            .cmp(&right.position)
-            .then_with(|| left.id.cmp(&right.id))
-    });
-    Ok(stored)
 }
 
 struct ProjectedGraphSettings {
@@ -3193,7 +2827,9 @@ fn project_graph_settings(doc: &LoroDoc) -> Result<ProjectedGraphSettings, CoreE
     let mut visible = Vec::new();
     let mut overflow_ids = Vec::new();
     let mut query_conflicts = Vec::new();
-    for (index, stored) in stored_default_queries(doc)?.into_iter().enumerate() {
+    let queries = query_doc::decode_default_queries(doc)
+        .map_err(|issue| issue.into_error("graph settings"))?;
+    for (index, stored) in queries.into_iter().enumerate() {
         let query_projection =
             project_query_document(&stored.document).map_err(CoreError::InvalidHierarchy)?;
         append_query_projection_conflicts(
@@ -3225,10 +2861,6 @@ fn project_graph_settings(doc: &LoroDoc) -> Result<ProjectedGraphSettings, CoreE
 
 fn graph_settings_snapshot(doc: &LoroDoc) -> Result<GraphSettings, CoreError> {
     Ok(project_graph_settings(doc)?.settings)
-}
-
-fn validate_current_graph_settings(doc: &LoroDoc) -> Result<(), CoreError> {
-    project_graph_settings(doc).map(|_| ())
 }
 
 fn decode_bag(map: &LoroMap) -> (PropertyBag, Vec<String>) {
@@ -3292,10 +2924,7 @@ fn decode_bag_with_owner(
             values: stored.values(),
         };
         if let Payload::Document(document) = &stored.payload {
-            let schema = map_string(document, query_doc::SCHEMA);
-            let version =
-                map_i64(document, query_doc::VERSION).and_then(|value| u32::try_from(value).ok());
-            match (schema, version) {
+            match query_doc::header(document).ok().unzip() {
                 (Some(schema), Some(version))
                     if schema != QUERY_DOCUMENT_SCHEMA || version != QUERY_DOCUMENT_VERSION =>
                 {

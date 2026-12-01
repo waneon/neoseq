@@ -7,33 +7,19 @@
 use crate::core::CoreError;
 use crate::policy;
 use crate::schema::{
-    doc::GRAPH_SETTINGS_SCHEMA_VERSION,
     entity::{EntityRecord, KindRegister, Layout, RecordIssue},
     field::{self, Payload},
-    keys::{builtin, inline, meta, node, query_doc, record, root, settings},
-    raw::{as_string, map_bool, map_i64, map_string, map_u32},
+    keys::{builtin, inline, meta, node, record, root},
+    query_doc::{self as stored_query, QueryDocIssue},
+    raw::{map_i64, map_string},
 };
-use domain::{
-    Cardinality, DefaultQueryId, EntityKind, GraphId, PageId, PropertyType, QUERY_DOCUMENT_SCHEMA,
-    QUERY_DOCUMENT_VERSION, QUERY_LANGUAGE, QueryPlan, QueryViewColumn, QueryViewId, TagId,
-};
+use domain::{Cardinality, EntityKind, GraphId, PageId, PropertyType, TagId};
 use loro::{
     Container, Index, LoroDoc, LoroMap, LoroText, LoroTree, LoroValue, TextDelta, TreeExternalDiff,
     TreeID, ValueOrContainer,
     event::{ContainerDiff, Diff, DiffEvent},
 };
 use std::collections::BTreeSet;
-
-/// The explicit Raw state prevents legacy plan slots from becoming
-/// authoritative again after a plan is removed.
-pub(crate) const QUERY_PLAN_STATE_VERSION: u32 = 1;
-
-#[derive(Debug, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub(crate) enum StoredPlanState {
-    Raw,
-    Built { version: u32, plan: QueryPlan },
-}
 
 /// Validates only the merge-closed storage contract shared by interactive and
 /// server replicas. Query execution and visible projection belong to
@@ -526,163 +512,27 @@ fn validate_property_bag(properties: &LoroMap, owner: &str) -> Result<(), CoreEr
     Ok(())
 }
 
+/// The graph settings and every live default query, strictly.
 fn validate_graph_settings(doc: &LoroDoc) -> Result<(), CoreError> {
-    let settings = doc.get_map(root::GRAPH_SETTINGS);
-    if map_i64(&settings, settings::SCHEMA_VERSION)
-        != Some(i64::from(GRAPH_SETTINGS_SCHEMA_VERSION))
-    {
-        return Err(invalid(
-            "graph settings schema is missing or unsupported".to_owned(),
-        ));
-    }
-    let queries = required_child_map(
-        &settings,
-        settings::DEFAULT_QUERIES,
-        "graph default queries",
-    )?;
-    for raw_id in queries.keys() {
-        let query_id = DefaultQueryId::new(raw_id.to_string())
-            .map_err(|_| invalid(format!("default query id is invalid: {raw_id}")))?;
-        let entry = required_map(queries.get(&raw_id), &format!("default query {query_id}"))?;
-        let deleted = map_bool(&entry, settings::ENTRY_DELETED)
-            .ok_or_else(|| invalid(format!("default query {query_id} tombstone is invalid")))?;
-        if deleted {
-            continue;
-        }
-        let title = map_string(&entry, settings::ENTRY_TITLE)
-            .ok_or_else(|| invalid(format!("default query {query_id} title is invalid")))?;
-        if title.chars().count() > policy::MAX_DEFAULT_QUERY_TITLE {
-            return Err(invalid(format!(
-                "default query {query_id} title is too long"
-            )));
-        }
-        map_u32(&entry, settings::ENTRY_POSITION)
-            .ok_or_else(|| invalid(format!("default query {query_id} position is invalid")))?;
-        let document = required_child_map(
-            &entry,
-            settings::ENTRY_DOCUMENT,
-            &format!("default query {query_id} document"),
+    let queries = stored_query::decode_default_queries(doc).map_err(|issue| match issue {
+        QueryDocIssue::Invalid(reason) => invalid(reason),
+        issue => issue.into_error("graph settings"),
+    })?;
+    for query in queries {
+        validate_query_document(
+            &query.document,
+            &format!("default query {} document", query.id),
         )?;
-        validate_query_document(&document, &format!("default query {query_id} document"))?;
     }
     Ok(())
 }
 
+/// One stored query document, strictly: any issue the codec reports is an
+/// error.
 fn validate_query_document(document: &LoroMap, label: &str) -> Result<(), CoreError> {
-    if map_string(document, query_doc::SCHEMA).as_deref() != Some(QUERY_DOCUMENT_SCHEMA)
-        || map_u32(document, query_doc::VERSION) != Some(QUERY_DOCUMENT_VERSION)
-    {
-        return Err(invalid(format!("{label} header is missing or unsupported")));
-    }
-    let default_view = map_string(document, query_doc::DEFAULT_VIEW_ID)
-        .ok_or_else(|| invalid(format!("{label} default view is invalid")))?;
-    QueryViewId::new(default_view)
-        .map_err(|_| invalid(format!("{label} default view is invalid")))?;
-    let views = required_child_map(document, query_doc::VIEWS, &format!("{label} views"))?;
-    for raw_id in views.keys() {
-        QueryViewId::new(raw_id.to_string())
-            .map_err(|_| invalid(format!("{label} view id is invalid: {raw_id}")))?;
-        let view = required_map(views.get(&raw_id), &format!("{label} view {raw_id}"))?;
-        let deleted = map_bool(&view, query_doc::VIEW_DELETED)
-            .ok_or_else(|| invalid(format!("{label} view {raw_id} tombstone is invalid")))?;
-        if deleted {
-            continue;
-        }
-        map_string(&view, query_doc::VIEW_NAME)
-            .ok_or_else(|| invalid(format!("{label} view {raw_id} name is invalid")))?;
-        match map_string(&view, query_doc::VIEW_KIND).as_deref() {
-            Some(query_doc::VIEW_KIND_TABLE | query_doc::VIEW_KIND_LIST) => {}
-            _ => return Err(invalid(format!("{label} view {raw_id} kind is invalid"))),
-        }
-        map_u32(&view, query_doc::VIEW_POSITION)
-            .ok_or_else(|| invalid(format!("{label} view {raw_id} position is invalid")))?;
-        let columns = map_string(&view, query_doc::VIEW_COLUMNS)
-            .ok_or_else(|| invalid(format!("{label} view {raw_id} columns are invalid")))?;
-        serde_json::from_str::<Vec<QueryViewColumn>>(&columns)
-            .map_err(|_| invalid(format!("{label} view {raw_id} columns are invalid")))?;
-        map_string(&view, query_doc::VIEW_OPTIONS)
-            .ok_or_else(|| invalid(format!("{label} view {raw_id} options are invalid")))?;
-        let definition = required_child_map(
-            &view,
-            query_doc::VIEW_DEFINITION,
-            &format!("{label} view {raw_id} definition"),
-        )?;
-        validate_query_definition(&definition, &format!("{label} view {raw_id}"))?;
-    }
-    Ok(())
-}
-
-fn validate_query_definition(definition: &LoroMap, label: &str) -> Result<(), CoreError> {
-    if map_string(definition, query_doc::LANGUAGE).as_deref() != Some(QUERY_LANGUAGE) {
-        return Err(invalid(format!("{label} query language is invalid")));
-    }
-    required_child_text(
-        definition,
-        query_doc::SOURCE,
-        &format!("{label} query source"),
-    )?;
-    decode_query_plan_state(definition, label).map(|_| ())
-}
-
-/// Decodes the one authoritative plan-state register, falling back to the
-/// legacy two-slot envelope only when that register is absent.
-///
-/// This is deliberately a storage/domain decoder: it validates the opaque
-/// [`QueryPlan`] envelope without asking the query compiler to understand its
-/// version. Both causal validation and interactive projection use this exact
-/// function so precedence and corruption handling cannot drift.
-pub(crate) fn decode_query_plan_state(
-    definition: &LoroMap,
-    label: &str,
-) -> Result<Option<QueryPlan>, CoreError> {
-    // The discriminated register is authoritative. Legacy values beside it are
-    // inert, including when the canonical state explicitly says Raw.
-    if let Some(value) = definition.get(query_doc::PLAN_STATE) {
-        let encoded = as_string(value)
-            .ok_or_else(|| invalid(format!("{label} query plan state is invalid")))?;
-        let state: StoredPlanState = serde_json::from_str(&encoded)
-            .map_err(|_| invalid(format!("{label} query plan state is invalid")))?;
-        return match state {
-            StoredPlanState::Raw => Ok(None),
-            StoredPlanState::Built { version, plan } => {
-                if version != QUERY_PLAN_STATE_VERSION {
-                    return Err(invalid(format!(
-                        "{label} query plan storage version is unsupported"
-                    )));
-                }
-                // This is deliberately the domain envelope check, not the
-                // query compiler. Positive future plan versions remain opaque
-                // causal data that the server can relay unchanged.
-                plan.validate()?;
-                Ok(Some(plan))
-            }
-        };
-    }
-
-    // Read compatibility for documents written before `plan_state`. Presence
-    // is checked separately from type so malformed or partial pairs cannot be
-    // mistaken for a Raw definition.
-    let version = definition.get(query_doc::LEGACY_PLAN_VERSION);
-    let payload = definition.get(query_doc::LEGACY_PLAN);
-    match (version, payload) {
-        (None, None) => Ok(None),
-        (
-            Some(ValueOrContainer::Value(LoroValue::I64(version))),
-            Some(ValueOrContainer::Value(LoroValue::String(payload))),
-        ) => {
-            let version = u32::try_from(version)
-                .map_err(|_| invalid(format!("{label} query plan version is invalid")))?;
-            let plan = QueryPlan {
-                version,
-                payload: (*payload).clone(),
-            };
-            plan.validate()?;
-            Ok(Some(plan))
-        }
-        _ => Err(invalid(format!(
-            "{label} query plan is incomplete or invalid"
-        ))),
-    }
+    stored_query::decode(document)
+        .map(|_| ())
+        .map_err(|issue| issue.into_error(label))
 }
 
 fn entity_label(record: &EntityRecord) -> &'static str {
@@ -718,97 +568,5 @@ fn required_child_text(parent: &LoroMap, key: &str, label: &str) -> Result<LoroT
     match parent.get(key) {
         Some(ValueOrContainer::Container(Container::Text(text))) => Ok(text),
         _ => Err(invalid(format!("{label} is missing or not text"))),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn future_plan() -> QueryPlan {
-        QueryPlan {
-            version: domain::QUERY_PLAN_VERSION + 1,
-            payload: r#"{"future":true}"#.to_owned(),
-        }
-    }
-
-    #[test]
-    fn canonical_plan_state_is_the_complete_authority() {
-        let doc = LoroDoc::new();
-        let definition = doc.get_map("definition");
-        definition.insert("plan_version", 0_i64).unwrap();
-        definition.insert("plan", "not json").unwrap();
-        definition
-            .insert(
-                query_doc::PLAN_STATE,
-                serde_json::to_string(&StoredPlanState::Raw).unwrap(),
-            )
-            .unwrap();
-
-        assert_eq!(
-            decode_query_plan_state(&definition, "definition").unwrap(),
-            None
-        );
-
-        let plan = future_plan();
-        definition
-            .insert(
-                query_doc::PLAN_STATE,
-                serde_json::to_string(&StoredPlanState::Built {
-                    version: QUERY_PLAN_STATE_VERSION,
-                    plan: plan.clone(),
-                })
-                .unwrap(),
-            )
-            .unwrap();
-        assert_eq!(
-            decode_query_plan_state(&definition, "definition").unwrap(),
-            Some(plan)
-        );
-
-        // A present but malformed authority never falls back to a valid legacy
-        // pair beside it.
-        definition.insert("plan_version", 1_i64).unwrap();
-        definition.insert("plan", "{}").unwrap();
-        definition.insert(query_doc::PLAN_STATE, "{").unwrap();
-        assert!(matches!(
-            decode_query_plan_state(&definition, "definition"),
-            Err(CoreError::InvalidHierarchy(message))
-                if message == "definition query plan state is invalid"
-        ));
-    }
-
-    #[test]
-    fn legacy_plan_state_requires_one_complete_valid_envelope() {
-        let doc = LoroDoc::new();
-        let definition = doc.get_map("definition");
-        assert_eq!(
-            decode_query_plan_state(&definition, "definition").unwrap(),
-            None
-        );
-
-        definition.insert("plan_version", 2_i64).unwrap();
-        assert!(matches!(
-            decode_query_plan_state(&definition, "definition"),
-            Err(CoreError::InvalidHierarchy(message))
-                if message == "definition query plan is incomplete or invalid"
-        ));
-
-        let plan = future_plan();
-        definition
-            .insert("plan_version", i64::from(plan.version))
-            .unwrap();
-        definition.insert("plan", plan.payload.as_str()).unwrap();
-        assert_eq!(
-            decode_query_plan_state(&definition, "definition").unwrap(),
-            Some(plan)
-        );
-
-        definition.insert("plan_version", "2").unwrap();
-        assert!(matches!(
-            decode_query_plan_state(&definition, "definition"),
-            Err(CoreError::InvalidHierarchy(message))
-                if message == "definition query plan is incomplete or invalid"
-        ));
     }
 }

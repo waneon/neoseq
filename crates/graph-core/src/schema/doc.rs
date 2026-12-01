@@ -8,13 +8,11 @@
 use super::{
     entity,
     keys::{inline, meta, root, settings},
+    query_doc::GRAPH_SETTINGS_SCHEMA_VERSION,
 };
 use crate::core::CoreError;
 use domain::{GraphId, SCHEMA_VERSION};
 use loro::{ExpandType, LoroDoc, StyleConfig, StyleConfigMap};
-
-/// Version of the `graph_settings` map layout.
-pub(crate) const GRAPH_SETTINGS_SCHEMA_VERSION: u32 = 1;
 
 /// A new graph document with its metadata and empty settings committed.
 pub(crate) fn create(graph_id: &GraphId, peer_id: u64, now: &str) -> Result<LoroDoc, CoreError> {

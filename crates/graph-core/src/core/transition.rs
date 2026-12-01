@@ -2,7 +2,7 @@ use super::outline::{MergePlan, MovePlan, OutlinePlan, ReparentDestination, Repa
 use super::{
     CoreError, FragmentResolution, GraphCore, HistoryEntry, HistoryPlan, HistoryTarget,
     InsertableOutlineItem, MAX_QUERY_SOURCE_BYTES, MutationOutcome, OutlineInsertion, as_tree,
-    block_id, collect_tagged_blocks, decode_bag, default_queries_map, ensure_page_name_available,
+    block_id, collect_tagged_blocks, decode_bag, ensure_page_name_available,
     ensure_tag_name_available, initialize_created_node, key, node_has_tag,
     normalized_query_document, normalized_query_view, property_owner_from_query_owner,
     property_owner_target, replace_text, require_block_in, tree_id, validate_default_query_title,
@@ -12,16 +12,16 @@ use crate::SemanticEvent;
 use crate::policy;
 use crate::schema::{
     entity, field,
-    keys::{builtin, inline, node, query_doc, record, settings},
-    raw::as_map,
+    keys::{builtin, inline, node, record},
+    query_doc::{self, ViewPresentation},
 };
 use domain::{
     BlockId, Cardinality, Command, DefaultQueryId, EntityId, HistoryScope, InlineContent,
     LocalDate, OutlineFragment, OutlineFragmentItem, OutlineItem, OutlineOwner, PageId,
     PropertyChange, PropertyDocument, PropertyError, PropertyField, PropertyKey, PropertyOwner,
     PropertyType, PropertyValue, QUERY_PROPERTY_KEY, QueryDefinition, QueryOwner, QueryPlan,
-    QueryView, QueryViewColumn, QueryViewId, QueryViewKind, QueryViewOptions, SplitPlacement,
-    TagId, validate_property, validate_property_shape, validate_property_write,
+    QueryViewId, SplitPlacement, TagId, validate_property, validate_property_shape,
+    validate_property_write,
 };
 use loro::{LoroText, TextDelta, cursor::PosType};
 use std::collections::{BTreeMap, BTreeSet};
@@ -487,31 +487,8 @@ struct QuerySourceTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct QueryViewPresentation {
-    id: QueryViewId,
-    name: String,
-    kind: QueryViewKind,
-    position: u32,
-    columns: Vec<QueryViewColumn>,
-    options: QueryViewOptions,
-}
-
-impl From<&QueryView> for QueryViewPresentation {
-    fn from(view: &QueryView) -> Self {
-        Self {
-            id: view.id.clone(),
-            name: view.name.clone(),
-            kind: view.kind,
-            position: view.position,
-            columns: view.columns.clone(),
-            options: view.options.clone(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 struct QueryViewWrite {
-    presentation: QueryViewPresentation,
+    presentation: ViewPresentation,
     definition: Option<QueryDefinition>,
 }
 
@@ -1452,7 +1429,7 @@ impl GraphCore {
             } => {
                 validate_default_query_title(title)?;
                 let document = normalized_query_document(document)?;
-                if default_queries_map(&self.doc)?
+                if query_doc::require_default_queries(&self.doc)?
                     .get(default_query_id.as_str())
                     .is_some()
                 {
@@ -1645,10 +1622,7 @@ impl GraphCore {
                 document.validate()?;
 
                 let stored = self.require_query_document_for_owner(owner)?;
-                let raw_view_exists = stored
-                    .get(query_doc::VIEWS)
-                    .and_then(as_map)
-                    .is_some_and(|views| views.get(view.id.as_str()).is_some());
+                let raw_view_exists = query_doc::has_view_entry(&stored, &view.id);
                 let definition = if raw_view_exists {
                     None
                 } else {
@@ -1661,7 +1635,7 @@ impl GraphCore {
                 NormalizedTransition::query(vec![PrimitiveOp::PutQueryView {
                     owner: owner.clone(),
                     write: Box::new(QueryViewWrite {
-                        presentation: QueryViewPresentation::from(view),
+                        presentation: ViewPresentation::from(view),
                         definition,
                     }),
                 }])
@@ -1671,10 +1645,7 @@ impl GraphCore {
                 let document = self.query_document(owner)?;
                 let visible = document.views.iter().any(|view| &view.id == view_id);
                 let stored = self.require_query_document_for_owner(owner)?;
-                let stored_view_exists = stored
-                    .get(query_doc::VIEWS)
-                    .and_then(as_map)
-                    .is_some_and(|views| views.get(view_id.as_str()).is_some());
+                let stored_view_exists = query_doc::has_view_entry(&stored, view_id);
                 if !visible && !stored_view_exists {
                     return Err(PropertyError::InvalidDocument(
                         "query view does not exist".to_owned(),
@@ -2295,29 +2266,35 @@ impl GraphCore {
                     outcome.changed = true;
                 }
                 PrimitiveOp::InsertDefaultQuery { seed } => {
-                    self.apply_default_query_seed(seed)?;
+                    query_doc::insert_default_query(
+                        &self.doc,
+                        &seed.default_query_id,
+                        &seed.title,
+                        seed.position,
+                        &seed.document,
+                    )?;
                     outcome.changed = true;
                 }
                 PrimitiveOp::AssignDefaultQueryTitle {
                     default_query_id,
                     title,
                 } => {
-                    self.require_default_query(default_query_id)?
-                        .insert(settings::ENTRY_TITLE, title.as_str())?;
+                    query_doc::set_default_query_title(
+                        &self.require_default_query(default_query_id)?,
+                        title,
+                    )?;
                     outcome.changed = true;
                 }
                 PrimitiveOp::AssignDefaultQueryPositions { positions } => {
-                    let queries = default_queries_map(&self.doc)?;
+                    query_doc::require_default_queries(&self.doc)?;
                     for (default_query_id, position) in positions {
-                        queries
-                            .get(default_query_id.as_str())
-                            .and_then(as_map)
+                        let entry = query_doc::default_query_entry(&self.doc, default_query_id)
                             .ok_or_else(|| {
                                 CoreError::InvalidHierarchy(format!(
                                     "default query does not exist: {default_query_id}"
                                 ))
-                            })?
-                            .insert(settings::ENTRY_POSITION, i64::from(*position))?;
+                            })?;
+                        query_doc::set_default_query_position(&entry, *position)?;
                     }
                     outcome.changed = true;
                 }
@@ -2325,8 +2302,10 @@ impl GraphCore {
                     default_query_id,
                     deleted,
                 } => {
-                    self.require_default_query(default_query_id)?
-                        .insert(settings::ENTRY_DELETED, *deleted)?;
+                    query_doc::set_default_query_deleted(
+                        &self.require_default_query(default_query_id)?,
+                        *deleted,
+                    )?;
                     outcome.changed = true;
                 }
                 PrimitiveOp::InitializeQueryDocument { owner } => {
@@ -2335,19 +2314,16 @@ impl GraphCore {
                 }
                 PrimitiveOp::ReplaceQuerySource { target, source } => {
                     let document = self.require_query_document_for_owner(&target.owner)?;
-                    let definition = super::require_query_definition(&document, &target.view_id)?;
-                    replace_text(
-                        &definition.ensure_mergeable_text(query_doc::SOURCE)?,
-                        source,
-                    )?;
+                    let definition = query_doc::require_definition(&document, &target.view_id)?;
+                    replace_text(&query_doc::source_text(&definition)?, source)?;
                     outcome.changed = true;
                 }
                 PrimitiveOp::SpliceQuerySource { target, insert } => {
                     let document =
                         self.require_query_document_for_owner(&target.definition.owner)?;
                     let definition =
-                        super::require_query_definition(&document, &target.definition.view_id)?;
-                    let source = definition.ensure_mergeable_text(query_doc::SOURCE)?;
+                        query_doc::require_definition(&document, &target.definition.view_id)?;
+                    let source = query_doc::source_text(&definition)?;
                     if target.delete > 0 {
                         source.delete(target.index, target.delete)?;
                     }
@@ -2358,13 +2334,13 @@ impl GraphCore {
                 }
                 PrimitiveOp::AssignQueryPlan { target, plan } => {
                     let document = self.require_query_document_for_owner(&target.owner)?;
-                    let definition = super::require_query_definition(&document, &target.view_id)?;
-                    super::write_query_plan_state(&definition, plan.as_ref())?;
+                    let definition = query_doc::require_definition(&document, &target.view_id)?;
+                    query_doc::write_plan_state(&definition, plan.as_ref())?;
                     outcome.changed = true;
                 }
                 PrimitiveOp::PutQueryView { owner, write } => {
                     let document = self.require_query_document_for_owner(owner)?;
-                    self.apply_query_view_write(&document, write)?;
+                    query_doc::put_view(&document, &write.presentation, write.definition.as_ref())?;
                     outcome.changed = true;
                 }
                 PrimitiveOp::RemoveQueryView {
@@ -2373,22 +2349,17 @@ impl GraphCore {
                     next_default,
                 } => {
                     let document = self.require_query_document_for_owner(owner)?;
-                    document
-                        .ensure_mergeable_map(query_doc::VIEWS)?
-                        .get(view_id.as_str())
-                        .and_then(as_map)
-                        .ok_or_else(|| {
-                            PropertyError::InvalidDocument("query view does not exist".to_owned())
-                        })?
-                        .insert(query_doc::VIEW_DELETED, true)?;
+                    query_doc::remove_view(&document, view_id)?;
                     if let Some(next_default) = next_default {
-                        document.insert(query_doc::DEFAULT_VIEW_ID, next_default.as_str())?;
+                        query_doc::set_default_view(&document, next_default)?;
                     }
                     outcome.changed = true;
                 }
                 PrimitiveOp::AssignQueryDefaultView { owner, view_id } => {
-                    self.require_query_document_for_owner(owner)?
-                        .insert(query_doc::DEFAULT_VIEW_ID, view_id.as_str())?;
+                    query_doc::set_default_view(
+                        &self.require_query_document_for_owner(owner)?,
+                        view_id,
+                    )?;
                     outcome.changed = true;
                 }
             }
@@ -2415,84 +2386,6 @@ impl GraphCore {
                     outline.mov_after(block, tree_id(anchor)?)?;
                 }
             }
-        }
-        Ok(())
-    }
-
-    fn apply_default_query_seed(&self, seed: &DefaultQuerySeed) -> Result<(), CoreError> {
-        let entry =
-            default_queries_map(&self.doc)?.ensure_mergeable_map(seed.default_query_id.as_str())?;
-        entry.insert(settings::ENTRY_TITLE, seed.title.as_str())?;
-        entry.insert(settings::ENTRY_POSITION, i64::from(seed.position))?;
-        entry.insert(settings::ENTRY_DELETED, false)?;
-        self.write_prepared_query_document(
-            &entry.ensure_mergeable_map(settings::ENTRY_DOCUMENT)?,
-            &seed.document,
-        )
-    }
-
-    fn write_prepared_query_document(
-        &self,
-        document: &loro::LoroMap,
-        snapshot: &PropertyDocument,
-    ) -> Result<(), CoreError> {
-        document.insert(query_doc::SCHEMA, snapshot.schema.as_str())?;
-        document.insert(query_doc::VERSION, i64::from(snapshot.version))?;
-        document.insert(
-            query_doc::DEFAULT_VIEW_ID,
-            snapshot.default_view_id.as_str(),
-        )?;
-        let views = document.ensure_mergeable_map(query_doc::VIEWS)?;
-        for view_id in views.keys() {
-            views.delete(&view_id)?;
-        }
-        for view in &snapshot.views {
-            self.apply_query_view_write(
-                document,
-                &QueryViewWrite {
-                    presentation: QueryViewPresentation::from(view),
-                    definition: Some(view.definition.clone()),
-                },
-            )?;
-        }
-        Ok(())
-    }
-
-    fn apply_query_view_write(
-        &self,
-        document: &loro::LoroMap,
-        write: &QueryViewWrite,
-    ) -> Result<(), CoreError> {
-        let presentation = &write.presentation;
-        let stored = document
-            .ensure_mergeable_map(query_doc::VIEWS)?
-            .ensure_mergeable_map(presentation.id.as_str())?;
-        stored.insert(query_doc::VIEW_NAME, presentation.name.as_str())?;
-        stored.insert(
-            query_doc::VIEW_KIND,
-            match presentation.kind {
-                QueryViewKind::Table => query_doc::VIEW_KIND_TABLE,
-                QueryViewKind::List => query_doc::VIEW_KIND_LIST,
-            },
-        )?;
-        stored.insert(query_doc::VIEW_POSITION, i64::from(presentation.position))?;
-        stored.insert(
-            query_doc::VIEW_COLUMNS,
-            serde_json::to_string(&presentation.columns)?,
-        )?;
-        stored.insert(
-            query_doc::VIEW_OPTIONS,
-            serde_json::to_string(&presentation.options)?,
-        )?;
-        if let Some(definition) = &write.definition {
-            stored.insert(query_doc::VIEW_DELETED, false)?;
-            let target = stored.ensure_mergeable_map(query_doc::VIEW_DEFINITION)?;
-            target.insert(query_doc::LANGUAGE, definition.language.as_str())?;
-            replace_text(
-                &target.ensure_mergeable_text(query_doc::SOURCE)?,
-                &definition.source,
-            )?;
-            super::write_query_plan_state(&target, definition.plan.as_ref())?;
         }
         Ok(())
     }

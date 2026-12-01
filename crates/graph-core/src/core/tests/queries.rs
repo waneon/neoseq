@@ -347,7 +347,7 @@ fn query_plan_derives_its_source_in_core_and_detaches_on_a_hand_edit() {
 
     let stored_document = core.require_query_document_for_owner(&owner).unwrap();
     let stored_definition =
-        require_query_definition(&stored_document, &QueryViewId::new("all").unwrap()).unwrap();
+        query_doc::require_definition(&stored_document, &QueryViewId::new("all").unwrap()).unwrap();
     assert!(
         stored_definition
             .get(crate::schema::keys::query_doc::PLAN_STATE)
@@ -403,9 +403,9 @@ fn query_plan_derives_its_source_in_core_and_detaches_on_a_hand_edit() {
     assert!(read(&core).views[0].definition.plan.is_none());
     let stored_document = core.require_query_document_for_owner(&owner).unwrap();
     let stored_definition =
-        require_query_definition(&stored_document, &QueryViewId::new("all").unwrap()).unwrap();
+        query_doc::require_definition(&stored_document, &QueryViewId::new("all").unwrap()).unwrap();
     assert!(
-        decode_query_plan_state(&stored_definition, "query definition")
+        query_doc::decode_plan_state(&stored_definition, "query definition")
             .unwrap()
             .is_none()
     );
@@ -555,7 +555,7 @@ fn projection_preserves_unknown_plans_and_quarantines_corrupt_envelopes() {
     // artifact as if it were hand-authored raw SPARQL.
     let document = core.require_query_document_for_owner(&owner).unwrap();
     let definition =
-        require_query_definition(&document, &QueryViewId::new("all").unwrap()).unwrap();
+        query_doc::require_definition(&document, &QueryViewId::new("all").unwrap()).unwrap();
     // Remove the canonical register to exercise the v2 two-key read adapter.
     definition
         .delete(crate::schema::keys::query_doc::PLAN_STATE)
@@ -625,12 +625,12 @@ fn unsupported_query_plans_recover_without_reinterpreting_their_source() {
         .unwrap();
         let document = core.require_query_document_for_owner(&owner).unwrap();
         let definition =
-            require_query_definition(&document, &QueryViewId::new("all").unwrap()).unwrap();
+            query_doc::require_definition(&document, &QueryViewId::new("all").unwrap()).unwrap();
         let plan = QueryPlan {
             version,
             payload: serde_json::json!({"version": version, "opaque": true}).to_string(),
         };
-        write_query_plan_state(&definition, Some(&plan)).unwrap();
+        query_doc::write_plan_state(&definition, Some(&plan)).unwrap();
         core.doc.commit();
         let recovered =
             GraphCore::from_snapshot(graph(), 2, &core.export_snapshot().unwrap()).unwrap();

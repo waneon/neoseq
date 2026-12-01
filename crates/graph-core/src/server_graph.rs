@@ -124,7 +124,7 @@ mod tests {
     use super::*;
     use crate::{
         GraphCore,
-        document::{QUERY_PLAN_STATE_VERSION, StoredPlanState},
+        schema::query_doc::{QUERY_PLAN_STATE_VERSION, StoredPlanState},
     };
     use domain::{
         Command, CommandEnvelope, CommandId, PageId, QUERY_DOCUMENT_SCHEMA, QUERY_DOCUMENT_VERSION,

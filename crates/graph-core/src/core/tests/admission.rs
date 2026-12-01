@@ -2,24 +2,64 @@
 //! update the same verdict, or a room can hold state every client rejects.
 
 use super::*;
+use crate::schema::keys::query_doc as query_doc_keys;
 use crate::server::ServerGraph;
 
-/// A graph with one regular page and one tag, as both replicas hold it.
+/// A graph with one regular page, one tag, a default query and a page query,
+/// as both replicas hold it.
 fn base() -> GraphCore {
     let mut core = GraphCore::new(graph(), 1, "t0").unwrap();
     ensure_regular_page(&mut core, "page", &page());
-    core.execute(
-        envelope(
+    for (id, command) in [
+        (
             "tag",
             Command::EnsureTag {
                 tag_id: TagId::new("topic").unwrap(),
                 name: "Topic".into(),
             },
         ),
-        "t1",
-    )
-    .unwrap();
+        (
+            "default-query",
+            Command::CreateDefaultQuery {
+                default_query_id: saved(),
+                title: "Saved".into(),
+                document: PropertyDocument::default_query("SELECT ?item WHERE {}".into()),
+            },
+        ),
+        (
+            "page-query",
+            Command::SetQuerySource {
+                owner: QueryOwner::Page { id: page() },
+                view_id: QueryViewId::new("all").unwrap(),
+                source: "SELECT ?item WHERE {}".into(),
+            },
+        ),
+    ] {
+        core.execute(envelope(id, command), "t1").unwrap();
+    }
     core
+}
+
+fn saved() -> DefaultQueryId {
+    DefaultQueryId::new("saved").unwrap()
+}
+
+/// The stored `all` view of the default query.
+fn default_view(core: &GraphCore) -> LoroMap {
+    let entry = query_doc::default_query(&core.doc, &saved()).unwrap();
+    let document = child_map(&entry, settings::ENTRY_DOCUMENT).unwrap();
+    view_in(&document)
+}
+
+/// The stored `all` view of the page's query document.
+fn page_view(core: &GraphCore) -> LoroMap {
+    let bag = core.page_properties(&page()).unwrap();
+    view_in(&field::require_document(&bag, &key(QUERY_PROPERTY_KEY)).unwrap())
+}
+
+fn view_in(document: &LoroMap) -> LoroMap {
+    let views = child_map(document, crate::schema::keys::query_doc::VIEWS).unwrap();
+    child_map(&views, "all").unwrap()
 }
 
 /// An update another replica could send: commands and raw edits made on a
@@ -149,4 +189,103 @@ fn command_uniqueness_and_projected_conflicts_share_one_name_space() {
         rejected,
         Err(CoreError::PageNameConflict { existing, .. }) if existing == page()
     ));
+}
+
+type Edit = fn(&mut GraphCore);
+
+/// Forged updates and whether a replica must admit them. Each one used to be
+/// judged by two validators; the server admitted every case marked "client
+/// only" while every client rejected it, which left the room unloadable.
+fn forged_updates() -> Vec<(&'static str, bool, Edit)> {
+    vec![
+        ("renamed view", true, |side| {
+            default_view(side)
+                .insert(query_doc_keys::VIEW_NAME, "Renamed")
+                .unwrap();
+        }),
+        ("empty view name (client only)", false, |side| {
+            default_view(side)
+                .insert(query_doc_keys::VIEW_NAME, "")
+                .unwrap();
+        }),
+        ("view name over the limit (client only)", false, |side| {
+            page_view(side)
+                .insert(query_doc_keys::VIEW_NAME, "n".repeat(129).as_str())
+                .unwrap();
+        }),
+        ("duplicate columns (client only)", false, |side| {
+            default_view(side)
+                .insert(
+                    query_doc_keys::VIEW_COLUMNS,
+                    r#"[{"variable":"item"},{"variable":"item"}]"#,
+                )
+                .unwrap();
+        }),
+        ("too many sort terms (client only)", false, |side| {
+            let sort = (0..=8)
+                .map(|index| format!(r#"{{"variable":"v{index}","direction":"asc"}}"#))
+                .collect::<Vec<_>>()
+                .join(",");
+            page_view(side)
+                .insert(
+                    query_doc_keys::VIEW_OPTIONS,
+                    format!(r#"{{"sort":[{sort}]}}"#).as_str(),
+                )
+                .unwrap();
+        }),
+        ("unknown presentation switch", true, |side| {
+            default_view(side)
+                .insert(query_doc_keys::VIEW_OPTIONS, r#"{"future":true}"#)
+                .unwrap();
+        }),
+        ("view without a tombstone", false, |side| {
+            default_view(side)
+                .delete(query_doc_keys::VIEW_DELETED)
+                .unwrap();
+        }),
+        ("every view removed", true, |side| {
+            default_view(side)
+                .insert(query_doc_keys::VIEW_DELETED, true)
+                .unwrap();
+        }),
+        ("source over its budget", true, |side| {
+            let definition = child_map(&page_view(side), query_doc_keys::VIEW_DEFINITION).unwrap();
+            query_doc::source_text(&definition)
+                .unwrap()
+                .insert(0, &"x".repeat(MAX_QUERY_SOURCE_BYTES + 1))
+                .unwrap();
+        }),
+        ("unsupported document header", false, |side| {
+            let bag = side.page_properties(&page()).unwrap();
+            field::require_document(&bag, &key(QUERY_PROPERTY_KEY))
+                .unwrap()
+                .insert(query_doc_keys::VERSION, 99_i64)
+                .unwrap();
+        }),
+        ("default query title over the limit", false, |side| {
+            query_doc::default_query(&side.doc, &saved())
+                .unwrap()
+                .insert(settings::ENTRY_TITLE, "t".repeat(81).as_str())
+                .unwrap();
+        }),
+        ("unsupported settings schema", false, |side| {
+            side.doc
+                .get_map(root::GRAPH_SETTINGS)
+                .insert(settings::SCHEMA_VERSION, 2_i64)
+                .unwrap();
+        }),
+    ]
+}
+
+#[test]
+fn server_admission_and_client_validation_agree_on_forged_updates() {
+    let base = base();
+    for (case, admitted, edit) in forged_updates() {
+        let update = forge(&base, edit);
+        assert_eq!(
+            verdicts(&base, &update),
+            (admitted, admitted),
+            "{case}: (server, client)"
+        );
+    }
 }
