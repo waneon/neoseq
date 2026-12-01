@@ -42,7 +42,7 @@ export function TaskPriorityControl({
   priority: string;
 }) {
   const { message } = useI18n();
-  const readonly = useSessionSelector((state) => state.mode === "readonly");
+  const readonly = useSessionSelector((state) => state.readonlyReason !== null);
   return (
     <DropdownMenu modal={false}>
       <DropdownMenuTrigger asChild>

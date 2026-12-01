@@ -28,9 +28,10 @@ export function TagChips({
   const session = useSession();
   const state = useSessionSelector(
     (current) => current,
-    (left, right) => left.snapshot === right.snapshot && left.mode === right.mode,
+    (left, right) =>
+      left.snapshot === right.snapshot && left.readonlyReason === right.readonlyReason,
   );
-  const readonly = state.mode === "readonly";
+  const readonly = state.readonlyReason !== null;
   const notify = useNotify();
   const { message } = useI18n();
   return (

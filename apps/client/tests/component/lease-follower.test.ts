@@ -39,7 +39,7 @@ it("follows the holder's saves and takes the lease when the holder closes", asyn
   );
 
   await writer.close();
-  await vi.waitFor(() => expect(reader.getState().mode).toBe("exclusive"), { timeout: 3_000 });
+  await vi.waitFor(() => expect(reader.getState().readonlyReason).toBeNull(), { timeout: 3_000 });
   await reader.execute({ type: "insert_block", owner, parent: null, index: 1, markdown: "mine" });
   expect(
     findPage(reader.getState().snapshot, "home")?.blocks.map((block) => block.markdown),

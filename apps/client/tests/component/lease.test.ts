@@ -45,7 +45,7 @@ describe("graph lease lifecycle", () => {
 
     expect(request).toHaveBeenCalledTimes(1);
     expect(discardedOpen).not.toHaveBeenCalled();
-    expect(active.getState()).toMatchObject({ status: "ready", mode: "exclusive" });
+    expect(active.getState()).toMatchObject({ status: "ready", readonlyReason: null });
 
     await active.close();
   });

@@ -34,7 +34,7 @@ type SortKey = "name" | "links" | "created";
 export function PagesView() {
   const { repositoryId = LOCAL_REPOSITORY_ID, graphId = "" } = useParams();
   const snapshot = useSessionSelector((state) => state.snapshot);
-  const readonly = useSessionSelector((state) => state.mode === "readonly");
+  const readonly = useSessionSelector((state) => state.readonlyReason !== null);
   const bridge = useCommands();
   const { message, compare, formatInstant, formatNumber } = useI18n();
   const [needle, setNeedle] = useState("");

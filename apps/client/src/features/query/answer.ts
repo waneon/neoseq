@@ -37,7 +37,7 @@ export function useAnswerSessionState() {
   const state = useSessionSelector(
     (current) => current,
     (left, right) =>
-      left.mode === right.mode &&
+      left.readonlyReason === right.readonlyReason &&
       left.status === right.status &&
       (left.snapshot === right.snapshot ||
         (!followed.current.all &&

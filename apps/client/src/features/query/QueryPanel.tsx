@@ -104,7 +104,7 @@ function QueryPanelSurface({
   const dueTiers = useDueTiers();
   const today = useToday();
   const vocabulary = useQueryVocabulary();
-  const readonly = state.mode === "readonly";
+  const readonly = state.readonlyReason !== null;
   const authority = queryAuthority(session, binding, readonly);
   const report = useStableCallback((cause: unknown) =>
     notify.failure(message("failure.saveQuery"), cause),

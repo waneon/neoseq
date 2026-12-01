@@ -28,7 +28,8 @@ export function TagPicker({
   const session = useSession();
   const state = useSessionSelector(
     (current) => current,
-    (left, right) => left.mode === right.mode && left.snapshot === right.snapshot,
+    (left, right) =>
+      left.readonlyReason === right.readonlyReason && left.snapshot === right.snapshot,
   );
   const { message, compare } = useI18n();
   const notify = useNotify();
@@ -72,7 +73,7 @@ export function TagPicker({
     return rows;
   }, [state.snapshot, current.tags, query, compare]);
   const selectedIndex = Math.max(0, Math.min(active, options.length - 1));
-  const readonly = state.mode === "readonly";
+  const readonly = state.readonlyReason !== null;
 
   useEffect(() => {
     listRef.current

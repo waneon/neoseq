@@ -31,7 +31,7 @@ export function JournalView() {
       left.snapshot === right.snapshot &&
       left.status === right.status &&
       left.hydratedOutlines === right.hydratedOutlines &&
-      left.mode === right.mode &&
+      left.readonlyReason === right.readonlyReason &&
       left.live === right.live,
   );
   const notify = useNotify();
@@ -83,14 +83,14 @@ export function JournalView() {
   }, [date, message, notify, session]);
 
   useEffect(() => {
-    if (!valid || state.status !== "ready" || state.mode === "readonly") return;
+    if (!valid || state.status !== "ready" || state.readonlyReason !== null) return;
     // A newly connected remote replica must apply its Welcome delta before it
     // decides that today's journal is missing. Otherwise two clients opening
     // the same remote graph can race and create distinct journal pages.
     if (state.live === "connecting") return;
     if (page || ensured.current === date) return;
     ensure();
-  }, [ensure, valid, state.status, state.mode, state.live, page, date]);
+  }, [ensure, valid, state.status, state.readonlyReason, state.live, page, date]);
 
   useEffect(() => {
     if (
@@ -192,8 +192,8 @@ export function JournalView() {
       <div className="page-scroll" ref={setPlaceholderScroll}>
         <article className="page-body">
           {header((event) => event.preventDefault())}
-          <p className="page-note" aria-busy={state.mode !== "readonly"}>
-            {state.mode === "readonly"
+          <p className="page-note" aria-busy={state.readonlyReason === null}>
+            {state.readonlyReason !== null
               ? message("journal.emptyReadonly")
               : message("journal.preparing")}
           </p>

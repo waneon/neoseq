@@ -61,7 +61,8 @@ export function QueryMarkdownField({
 }) {
   const state = useSessionSelector(
     (current) => current,
-    (left, right) => left.snapshot === right.snapshot && left.mode === right.mode,
+    (left, right) =>
+      left.snapshot === right.snapshot && left.readonlyReason === right.readonlyReason,
   );
   const { compare } = useI18n();
   const bindings = useShortcutBindings();

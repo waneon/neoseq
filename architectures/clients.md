@@ -386,6 +386,11 @@ local data loss:
 - read-only: a persistent label naming its cause — another tab's lease, viewer
   access, or a replica still awaiting its first server Base.
 
+The session derives read-only access in one place from three inputs: this tab's
+lease, the account's current role as the repository directory reports it, and
+whether the replica holds a server Base. Writing storage is a separate question
+that only the lease answers.
+
 Steady saved/synced/live states remain visually quiet but available to assistive
 technology. Deviations become visible. Remote editing always commits locally
 first; reconnect uses version-vector catch-up and then drains the durable outbox

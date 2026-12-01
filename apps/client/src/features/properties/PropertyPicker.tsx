@@ -138,12 +138,13 @@ export function PropertyPicker({
   const session = useSession();
   const state = useSessionSelector(
     (current) => current,
-    (left, right) => left.snapshot === right.snapshot && left.mode === right.mode,
+    (left, right) =>
+      left.snapshot === right.snapshot && left.readonlyReason === right.readonlyReason,
   );
   const notify = useNotify();
   const { message, compare } = useI18n();
   const touch = useTouch();
-  const readonly = state.mode === "readonly";
+  const readonly = state.readonlyReason !== null;
   const initial = initialKey?.trim() || null;
   const [stage, setStage] = useState<PickerStage>(() => initialStage(initial, target.bag));
   const [query, setQuery] = useState("");

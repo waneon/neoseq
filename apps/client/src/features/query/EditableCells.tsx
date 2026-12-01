@@ -147,7 +147,8 @@ export function EditableBlockContent({
 }) {
   const state = useSessionSelector(
     (current) => current,
-    (left, right) => left.snapshot === right.snapshot && left.mode === right.mode,
+    (left, right) =>
+      left.snapshot === right.snapshot && left.readonlyReason === right.readonlyReason,
   );
   const binding = editor.bindingForDirect(row.subject, { kind: "content" });
   const block = binding?.kind === "markdown" ? blockFrom(state, binding.block) : undefined;

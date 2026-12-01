@@ -278,7 +278,6 @@ function ShellBody({
     (current) => current,
     (left, right) =>
       left.status === right.status &&
-      left.mode === right.mode &&
       left.readonlyReason === right.readonlyReason &&
       // The shell names documents; it never reads their writing.
       sameHeaders(left.snapshot, right.snapshot) &&
@@ -315,7 +314,7 @@ function ShellBody({
   const readonlyNotice = useRef<string | null>(null);
   const recoveryAnnounced = useRef(false);
 
-  const readonly = state.mode === "readonly";
+  const readonly = state.readonlyReason !== null;
   const readonlyReason = state.readonlyReason;
   const remote = graphConnection(repositoryId, graphId);
 

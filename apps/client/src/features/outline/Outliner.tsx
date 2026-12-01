@@ -218,7 +218,7 @@ function OutlinerView({ owner: ownerProp, blocks, scrollElement }: OutlinerProps
   const state = useSessionSelector(
     (current) => current,
     (left, right) =>
-      left.mode === right.mode &&
+      left.readonlyReason === right.readonlyReason &&
       left.presence === right.presence &&
       findOutline(left.snapshot, owner) === findOutline(right.snapshot, owner) &&
       sameHeaders(left.snapshot, right.snapshot),
@@ -230,7 +230,7 @@ function OutlinerView({ owner: ownerProp, blocks, scrollElement }: OutlinerProps
   const keymap = useEditorKeymap();
   const vim = useVimSession(keymap === "vim");
   const { message, compare } = useI18n();
-  const readonly = state.mode === "readonly";
+  const readonly = state.readonlyReason !== null;
   const ownerRef = useLatest(owner);
 
   // ── The outline as shown ──────────────────────────────────────────────────

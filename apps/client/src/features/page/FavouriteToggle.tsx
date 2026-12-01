@@ -16,7 +16,7 @@ export function FavouriteToggle({
   owner: PropertyOwner;
 }) {
   const session = useSession();
-  const readonly = useSessionSelector((state) => state.mode === "readonly");
+  const readonly = useSessionSelector((state) => state.readonlyReason !== null);
   const notify = useNotify();
   const { message } = useI18n();
   const starred = isFavourite(entity);

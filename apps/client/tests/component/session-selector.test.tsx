@@ -9,7 +9,7 @@ describe("session selectors", () => {
   it("does not render an outline subscriber for a save-only publication", () => {
     let state: SessionState = {
       status: "ready",
-      mode: "exclusive",
+      readonlyReason: null,
       snapshot: EMPTY_SNAPSHOT,
       save: { kind: "saved", sequence: 0 },
       capabilities: null,
@@ -17,6 +17,7 @@ describe("session selectors", () => {
       error: null,
       revision: 0,
       canonicalRevision: 0,
+      publication: null,
       hydratedOutlines: new Set(),
       sync: { kind: "local" },
       live: "local",

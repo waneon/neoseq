@@ -86,7 +86,8 @@ export function DefaultQueriesSection() {
   const session = useSession();
   const state = useSessionSelector(
     (current) => current,
-    (left, right) => left.snapshot === right.snapshot && left.mode === right.mode,
+    (left, right) =>
+      left.snapshot === right.snapshot && left.readonlyReason === right.readonlyReason,
   );
   const notify = useNotify();
   const queries = state.snapshot.settings.default_queries;
@@ -136,7 +137,7 @@ export function DefaultQueriesSection() {
         <button
           type="button"
           className="default-query-add"
-          disabled={full || state.mode === "readonly"}
+          disabled={full || state.readonlyReason !== null}
           data-testid="add-default-query"
           onClick={() => create(defaultPlan("block"))}
         >
@@ -172,7 +173,8 @@ function DefaultQueryRow({
   const session = useSession();
   const state = useSessionSelector(
     (current) => current,
-    (left, right) => left.snapshot === right.snapshot && left.mode === right.mode,
+    (left, right) =>
+      left.snapshot === right.snapshot && left.readonlyReason === right.readonlyReason,
   );
   const notify = useNotify();
   const { message, formatJournalDate } = useI18n();
@@ -342,7 +344,7 @@ function DefaultQueryRow({
   };
 
   const question = summaryLabel(summary);
-  const readonly = state.mode === "readonly";
+  const readonly = state.readonlyReason !== null;
   return (
     <div className="default-query" data-open={open || undefined}>
       <div className="default-query-head">

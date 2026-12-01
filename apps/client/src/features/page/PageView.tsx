@@ -94,7 +94,7 @@ export function PageView() {
 
 function MissingTombstone({ graphId, pageId }: { graphId: string; pageId: string }) {
   const session = useSession();
-  const readonly = useSessionSelector((state) => state.mode === "readonly");
+  const readonly = useSessionSelector((state) => state.readonlyReason !== null);
   // Only a deleted page can come back; an address that never named one cannot.
   const deleted = useSessionSelector((state) => wasDeleted(state.snapshot, pageId));
   const notify = useNotify();
@@ -255,7 +255,7 @@ function PageQuery({ page }: { page: PageSnapshot }) {
 }
 
 function PageTitle({ page }: { page: PageSnapshot }) {
-  const readonly = useSessionSelector((state) => state.mode === "readonly");
+  const readonly = useSessionSelector((state) => state.readonlyReason !== null);
   const notify = useNotify();
   const authoritative = pageTitle(page);
   const isJournal = pageKind(page) === "journal";
@@ -304,7 +304,7 @@ function PageMenu({
   onOpenProperties: () => void;
 }) {
   const session = useSession();
-  const readonly = useSessionSelector((state) => state.mode === "readonly");
+  const readonly = useSessionSelector((state) => state.readonlyReason !== null);
   const bridge = useCommands();
   const bindings = useShortcutBindings();
   const notify = useNotify();

@@ -25,7 +25,7 @@ import {
   type RemoteReceipt,
   type SyncState,
 } from "../core-port/port";
-import type { RemoteGraphConnection } from "./directory";
+import { graphConnection, subscribeGraphDirectory, type RemoteGraphConnection } from "./directory";
 import {
   SyncAgent,
   type LiveState,
@@ -68,7 +68,7 @@ export type ReadonlyReason = "lease" | "viewer" | "awaiting_base";
 
 export interface SessionState {
   status: "opening" | "ready" | "error" | "closed";
-  mode: LeaseMode;
+  /** Why this tab may not change the graph; null when it may. */
   readonlyReason: ReadonlyReason | null;
   snapshot: GraphSnapshot;
   save: SaveState;
@@ -145,6 +145,8 @@ export class GraphSession {
   private cursor = 0;
   private needsReconcile = false;
   private lease: Lease | null = null;
+  /** Everything that decides whether this tab may change the graph. */
+  private access: AccessInputs = { lease: "readonly", viewer: false, serverBase: true };
   private opening: Promise<void> | null = null;
   private closing: Promise<void> | null = null;
   private closeRequested = false;
@@ -162,6 +164,7 @@ export class GraphSession {
   private unsavedKept = false;
   private unsavedRestored = false;
   private stopFollowing = () => {};
+  private stopWatchingRole = () => {};
   private savedAnnouncer: BroadcastChannel | null = null;
 
   constructor(
@@ -172,7 +175,6 @@ export class GraphSession {
   ) {
     this.state = {
       status: "opening",
-      mode: "exclusive",
       readonlyReason: null,
       snapshot: EMPTY_SNAPSHOT,
       save: { kind: "saved", sequence: 0 },
@@ -207,10 +209,14 @@ export class GraphSession {
       if (this.closeRequested) return;
       const opened = await this.openReplica();
       if (this.closeRequested) return;
-      const hasServerBase = await this.configureRemote();
+      this.access = {
+        lease: this.lease.mode,
+        viewer: this.remoteReadonly(),
+        serverBase: await this.configureRemote(),
+      };
       this.patch({
         status: "ready",
-        ...accessFor(this.remoteReadonly(), this.lease.mode, hasServerBase),
+        readonlyReason: readonlyReasonFor(this.access),
         snapshot: mergeSummary(opened.summary),
         capabilities: opened.capabilities ?? null,
         recovery: opened.recovery,
@@ -219,6 +225,12 @@ export class GraphSession {
           : {}),
       });
       void this.refreshCapabilities().catch(() => undefined);
+      // The server can change this account's role while the graph is open.
+      if (this.remote) {
+        this.stopWatchingRole = subscribeGraphDirectory(() =>
+          this.grant({ viewer: this.remoteReadonly() }),
+        );
+      }
       window.addEventListener("pagehide", this.keepUnsavedNow);
       document.addEventListener("visibilitychange", this.visibilityChanged);
       if (this.lease.mode === "exclusive") this.startWriting();
@@ -236,8 +248,23 @@ export class GraphSession {
     return { repository_id: this.repositoryId, graph_id: this.graphId };
   }
 
+  /** Whether this tab holds the lease, and with it the right to write storage. */
+  private get writesStorage(): boolean {
+    return this.lease?.mode === "exclusive";
+  }
+
+  /** Records a change in what decides access and publishes the result. */
+  private grant(inputs: Partial<AccessInputs>): void {
+    this.access = { ...this.access, ...inputs };
+    const readonlyReason = readonlyReasonFor(this.access);
+    if (readonlyReason !== this.state.readonlyReason) this.patch({ readonlyReason });
+  }
+
+  /** Whether the server grants this account read access only, as the directory now says. */
   private remoteReadonly(): boolean {
-    return this.remote?.role === "viewer" || this.remote?.status === "read_only";
+    if (!this.remote) return false;
+    const current = graphConnection(this.repositoryId, this.graphId) ?? this.remote;
+    return current.role === "viewer" || current.status === "read_only";
   }
 
   private async openReplica() {
@@ -334,8 +361,7 @@ export class GraphSession {
     this.lease?.release();
     this.lease = lease;
     await this.reloadNow();
-    const hasServerBase = await this.configureRemote();
-    this.patch(accessFor(this.remoteReadonly(), lease.mode, hasServerBase));
+    this.grant({ lease: lease.mode, serverBase: await this.configureRemote() });
     this.startWriting();
   }
 
@@ -526,6 +552,7 @@ export class GraphSession {
   private async closeNow(): Promise<void> {
     this.closeRequested = true;
     this.stopFollowing();
+    this.stopWatchingRole();
     this.savedAnnouncer?.close();
     window.removeEventListener("pagehide", this.keepUnsavedNow);
     document.removeEventListener("visibilitychange", this.visibilityChanged);
@@ -534,7 +561,7 @@ export class GraphSession {
     await this.opening?.catch(() => undefined);
     await this.queue.catch(() => undefined);
     // Closing runs storage maintenance, which belongs to the lease holder alone.
-    if (this.handle && this.state.save.kind !== "unsaved" && this.lease?.mode === "exclusive") {
+    if (this.handle && this.state.save.kind !== "unsaved" && this.writesStorage) {
       try {
         await this.port.closeGraph({ graph_handle: this.handle });
       } catch {
@@ -588,7 +615,7 @@ export class GraphSession {
       });
       throw error;
     }
-    if (this.state.mode === "readonly") {
+    if (this.state.readonlyReason) {
       const error = new CorePortFailure({
         code: "read_only",
         message: "this graph is opened read-only in this tab",
@@ -729,7 +756,7 @@ export class GraphSession {
         commandId: null,
         changes: null,
       });
-      this.patch(accessFor(this.remoteReadonly(), this.lease?.mode ?? "readonly"));
+      this.grant({ serverBase: true });
       this.announceSaved();
       this.restoreUnsaved();
     });
@@ -745,7 +772,7 @@ export class GraphSession {
   }
 
   private keepUnsavedNow = (): void => {
-    if (this.state.status !== "ready" || this.state.mode !== "exclusive") return;
+    if (this.state.status !== "ready" || this.state.readonlyReason) return;
     const edits = [...this.unsavedSources].flatMap((source) => source());
     keepUnsaved(this.repositoryId, this.graphId, edits);
     this.unsavedKept = edits.length > 0;
@@ -762,7 +789,7 @@ export class GraphSession {
 
   /** Replays input a previous page kept, once this tab may write. */
   private restoreUnsaved(): void {
-    if (this.unsavedRestored || this.state.mode !== "exclusive") return;
+    if (this.unsavedRestored || this.state.readonlyReason) return;
     this.unsavedRestored = true;
     const edits = readUnsaved(this.repositoryId, this.graphId);
     if (edits.length === 0) return;
@@ -957,22 +984,22 @@ function tabId(): string {
   return value;
 }
 
+interface AccessInputs {
+  /** Whether this tab holds the graph's writable lease in this browser. */
+  lease: LeaseMode;
+  /** Whether the server grants this account read access only. */
+  viewer: boolean;
+  /** Whether the replica holds a Base the server accepted; a local graph always does. */
+  serverBase: boolean;
+}
+
 /** The one place the three read-only causes are ranked: the server's word
  * about the account, then this browser's lease, then a replica still waiting
  * for its first server Base. */
-function accessFor(
-  remoteReadonly: boolean,
-  lease: LeaseMode,
-  hasServerBase = true,
-): Pick<SessionState, "mode" | "readonlyReason"> {
-  const readonlyReason: ReadonlyReason | null = remoteReadonly
-    ? "viewer"
-    : lease === "readonly"
-      ? "lease"
-      : hasServerBase
-        ? null
-        : "awaiting_base";
-  return { mode: readonlyReason ? "readonly" : "exclusive", readonlyReason };
+function readonlyReasonFor(access: AccessInputs): ReadonlyReason | null {
+  if (access.viewer) return "viewer";
+  if (access.lease === "readonly") return "lease";
+  return access.serverBase ? null : "awaiting_base";
 }
 
 type RequiredSyncPort = SessionPort &

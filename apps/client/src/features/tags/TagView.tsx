@@ -42,7 +42,7 @@ export function TagView() {
     (current) => current,
     (left, right) =>
       left.snapshot === right.snapshot &&
-      left.mode === right.mode &&
+      left.readonlyReason === right.readonlyReason &&
       left.status === right.status &&
       left.hydratedOutlines === right.hydratedOutlines,
   );
@@ -81,7 +81,7 @@ export function TagView() {
           wasDeleted(state.snapshot, tagId) ? (
             <Button
               data-testid="restore-tag"
-              disabled={state.mode === "readonly"}
+              disabled={state.readonlyReason !== null}
               onClick={() =>
                 void session
                   .execute({ type: "restore_tag", tag_id: tagId })
@@ -102,7 +102,7 @@ export function TagView() {
 
 function TagBody({ tag, graphId }: { tag: TagSnapshot; graphId: string }) {
   const { message } = useI18n();
-  const readonly = useSessionSelector((state) => state.mode === "readonly");
+  const readonly = useSessionSelector((state) => state.readonlyReason !== null);
   const [picker, setPicker] = useState<{ key?: string; anchor: HTMLElement | null } | null>(null);
   const [identityAt, setIdentityAt] = useState<HTMLElement | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -216,7 +216,8 @@ function TagBody({ tag, graphId }: { tag: TagSnapshot; graphId: string }) {
 function TagTitle({ tag }: { tag: TagSnapshot }) {
   const state = useSessionSelector(
     (current) => current,
-    (left, right) => left.snapshot === right.snapshot && left.mode === right.mode,
+    (left, right) =>
+      left.snapshot === right.snapshot && left.readonlyReason === right.readonlyReason,
   );
   const notify = useNotify();
   const { message } = useI18n();
@@ -227,7 +228,7 @@ function TagTitle({ tag }: { tag: TagSnapshot }) {
       label={message("tags.name")}
       testId="tag-title"
       className="tag-title-field"
-      readonly={state.mode === "readonly"}
+      readonly={state.readonlyReason !== null}
       validate={(next) => {
         const clash = namedDocuments(state.snapshot)
           .filter((entry) => !entry.deleted)
@@ -266,7 +267,7 @@ function TagMenu({
 }) {
   const { repositoryId = LOCAL_REPOSITORY_ID } = useParams();
   const session = useSession();
-  const readonly = useSessionSelector((state) => state.mode === "readonly");
+  const readonly = useSessionSelector((state) => state.readonlyReason !== null);
   const navigate = useNavigate();
   const notify = useNotify();
   const { message } = useI18n();

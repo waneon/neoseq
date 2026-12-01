@@ -81,11 +81,12 @@ export function TagsView() {
   const session = useSession();
   const state = useSessionSelector(
     (current) => current,
-    (left, right) => left.snapshot === right.snapshot && left.mode === right.mode,
+    (left, right) =>
+      left.snapshot === right.snapshot && left.readonlyReason === right.readonlyReason,
   );
   const notify = useNotify();
   const { message, compare, formatNumber } = useI18n();
-  const readonly = state.mode === "readonly";
+  const readonly = state.readonlyReason !== null;
   const [creatingIn, setCreatingIn] = useState<{ group: string | null; name?: string } | null>(
     null,
   );
