@@ -407,19 +407,13 @@ export class GraphRuntime {
 
   private async maybeCompact(force = false): Promise<void> {
     if (this.pending) return;
+    // The stored counters cover exactly the Tail newer than the current Base,
+    // so deciding never reads the Tail back.
     const metadata = await this.repository.metadata(this.storageKey);
-    const uncompacted = await this.repository.updatesAfter(
-      this.storageKey,
-      metadata.compacted_through,
-    );
-    const uncompactedBytes = uncompacted.reduce(
-      (total, record) => total + record.payload.byteLength,
-      0,
-    );
     if (
       !force &&
-      uncompacted.length < COMPACT_TAIL_UPDATES &&
-      uncompactedBytes < COMPACT_TAIL_BYTES
+      metadata.tail_count < COMPACT_TAIL_UPDATES &&
+      metadata.tail_bytes < COMPACT_TAIL_BYTES
     ) {
       return;
     }

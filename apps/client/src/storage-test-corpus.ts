@@ -239,6 +239,10 @@ export async function runIndexedDbPersistenceCorpus() {
   }
   const compacted = await creator.storageStats(graph);
   assert(compacted.compacted_through >= 128, "tail threshold did not install a checkpoint");
+  assert(
+    compacted.compacted_through === 128,
+    "rows kept for the fallback Base triggered another compaction",
+  );
   assert(compacted.checkpoint_count === 2, "compaction did not retain exactly one fallback Base");
   assert(compacted.update_count >= 128, "fallback Base lost its covered Tail generation");
   const before = await creator.read({ graph_handle: opened.graph_handle });

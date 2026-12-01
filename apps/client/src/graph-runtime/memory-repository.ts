@@ -202,16 +202,9 @@ export class MemoryGraphRepository implements GraphRepository {
       const record = records.outbox.get(messageId);
       records.outbox.delete(messageId);
       if (!records.metadata || !record || record.local_sequence <= 0) continue;
+      // Older than the current Base, so the Tail counters never included it.
       if (record.local_sequence > fallbackThrough) continue;
-      const update = records.updates.get(record.local_sequence);
       records.updates.delete(record.local_sequence);
-      if (update) {
-        records.metadata = {
-          ...records.metadata,
-          tail_bytes: Math.max(0, records.metadata.tail_bytes - update.payload.byteLength),
-          tail_count: Math.max(0, records.metadata.tail_count - 1),
-        };
-      }
     }
   }
 
@@ -322,11 +315,14 @@ export class MemoryGraphRepository implements GraphRepository {
         records.updates.delete(update.local_sequence);
       }
     }
-    const tail = [...records.updates.values()];
+    const compactedThrough = Math.max(metadata.compacted_through, sequence);
+    const tail = [...records.updates.values()].filter(
+      (update) => update.local_sequence > compactedThrough,
+    );
     records.metadata = {
       ...metadata,
       schema_version: schemaVersion,
-      compacted_through: Math.max(metadata.compacted_through, sequence),
+      compacted_through: compactedThrough,
       checkpoint_bytes: totalBytes(retained),
       tail_bytes: totalBytes(tail),
       tail_count: tail.length,
@@ -362,14 +358,13 @@ export class MemoryGraphRepository implements GraphRepository {
       if (update.local_sequence > validThrough) records.updates.delete(update.local_sequence);
     }
     const retained = this.retainNewestCheckpoints(records);
-    const tail = [...records.updates.values()];
     records.metadata = {
       ...metadata,
       schema_version: schemaVersion,
       compacted_through: validThrough,
       checkpoint_bytes: totalBytes(retained),
-      tail_bytes: totalBytes(tail),
-      tail_count: tail.length,
+      tail_bytes: 0,
+      tail_count: 0,
       updated_at: now,
     };
     return digest;
@@ -456,7 +451,7 @@ export class MemoryGraphRepository implements GraphRepository {
       quota_bytes: 10_000_000,
       usage_bytes:
         metadata.checkpoint_bytes +
-        metadata.tail_bytes +
+        totalBytes([...records.updates.values()]) +
         standaloneOutboxBytes +
         totalBytes([...records.quarantine.values()]),
     };

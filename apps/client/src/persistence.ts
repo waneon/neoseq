@@ -343,8 +343,9 @@ export class IndexedDbGraphRepository implements GraphRepository {
     );
     const outboxStore = transaction.objectStore(STORES.outbox);
     const updateStore = transaction.objectStore(STORES.updates);
-    const metadataStore = transaction.objectStore(STORES.metadata);
-    let metadata = await request<MetadataRecord | undefined>(metadataStore.get(graphId));
+    const metadata = await request<MetadataRecord | undefined>(
+      transaction.objectStore(STORES.metadata).get(graphId),
+    );
     const checkpoints = await request<CheckpointRecord[]>(
       transaction.objectStore(STORES.checkpoints).index("by_graph").getAll(graphId),
     );
@@ -356,19 +357,10 @@ export class IndexedDbGraphRepository implements GraphRepository {
       const record = await request<OutboxRecord | undefined>(outboxStore.get([graphId, messageId]));
       outboxStore.delete([graphId, messageId]);
       if (!metadata || !record || record.local_sequence <= 0) continue;
+      // A row no retained Base needs was pinned only by this record. It is
+      // older than the current Base, so the Tail counters never included it.
       if (record.local_sequence > fallbackThrough) continue;
-      const update = await request<UpdateRecord | undefined>(
-        updateStore.get([graphId, record.local_sequence]),
-      );
       updateStore.delete([graphId, record.local_sequence]);
-      if (update) {
-        metadata = {
-          ...metadata,
-          tail_bytes: Math.max(0, metadata.tail_bytes - update.payload.byteLength),
-          tail_count: Math.max(0, metadata.tail_count - 1),
-        };
-        metadataStore.put(metadata);
-      }
     }
     await complete(transaction);
     database.close();
@@ -539,12 +531,13 @@ export class IndexedDbGraphRepository implements GraphRepository {
       .reduce((minimum, record) => Math.min(minimum, record.local_sequence), sequence);
     const updateStore = transaction.objectStore(STORES.updates);
     const updates = await request<UpdateRecord[]>(updateStore.index("by_graph").getAll(graphId));
+    const compactedThrough = Math.max(metadata.compacted_through, sequence);
     let tailBytes = 0;
     let tailCount = 0;
     for (const update of updates) {
       if (update.local_sequence <= fallbackThrough && !pinned.has(update.local_sequence)) {
         updateStore.delete([graphId, update.local_sequence]);
-      } else {
+      } else if (update.local_sequence > compactedThrough) {
         tailBytes += update.payload.byteLength;
         tailCount += 1;
       }
@@ -552,7 +545,7 @@ export class IndexedDbGraphRepository implements GraphRepository {
     metadataStore.put({
       ...metadata,
       schema_version: schemaVersion,
-      compacted_through: Math.max(metadata.compacted_through, sequence),
+      compacted_through: compactedThrough,
       checkpoint_bytes: retainedCheckpoints
         .slice(0, 2)
         .reduce((total, record) => total + record.payload.byteLength, 0),
@@ -613,7 +606,7 @@ export class IndexedDbGraphRepository implements GraphRepository {
     for (const stale of checkpoints.slice(2)) {
       checkpointStore.delete([graphId, stale.local_sequence]);
     }
-    const retainedUpdates = updates.filter((update) => update.local_sequence <= validThrough);
+    // Every retained row is at or before the new Base, so no Tail is newer.
     metadataStore.put({
       ...metadata,
       schema_version: schemaVersion,
@@ -621,8 +614,8 @@ export class IndexedDbGraphRepository implements GraphRepository {
       checkpoint_bytes: checkpoints
         .slice(0, 2)
         .reduce((total, record) => total + record.payload.byteLength, 0),
-      tail_bytes: retainedUpdates.reduce((total, record) => total + record.payload.byteLength, 0),
-      tail_count: retainedUpdates.length,
+      tail_bytes: 0,
+      tail_count: 0,
       updated_at: now,
     });
     await complete(transaction);
@@ -748,10 +741,14 @@ export class IndexedDbGraphRepository implements GraphRepository {
       : undefined;
     const estimate = navigator.storage?.estimate ? await navigator.storage.estimate() : {};
     const metadata = await this.metadata(graphId);
-    const [outbox, quarantine] = await Promise.all([
+    // The Tail counters cover only updates newer than the current Base; usage
+    // also includes the rows the prior Base and the outbox still retain.
+    const [updates, outbox, quarantine] = await Promise.all([
+      allByGraph<UpdateRecord>(STORES.updates, graphId),
       allByGraph<OutboxRecord>(STORES.outbox, graphId),
       allByGraph<QuarantineRecord>(STORES.quarantine, graphId),
     ]);
+    const updateBytes = updates.reduce((total, record) => total + record.payload.byteLength, 0);
     const standaloneOutboxBytes = outbox.reduce(
       (total, record) => total + (record.payload?.byteLength ?? 0),
       0,
@@ -767,7 +764,7 @@ export class IndexedDbGraphRepository implements GraphRepository {
       // This field is graph data, not the origin-wide allocation returned by
       // StorageManager (which also includes the Wasm/font shell cache).
       usage_bytes:
-        metadata.checkpoint_bytes + metadata.tail_bytes + standaloneOutboxBytes + quarantineBytes,
+        metadata.checkpoint_bytes + updateBytes + standaloneOutboxBytes + quarantineBytes,
     };
   }
 

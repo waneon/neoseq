@@ -41,6 +41,9 @@ export interface MetadataRecord {
   next_sequence: number;
   compacted_through: number;
   checkpoint_bytes: number;
+  /** Bytes and count of the Tail newer than the current Base. Rows kept only
+   * for the prior Base's fallback generation are not counted, so they never
+   * trigger another compaction. */
   tail_bytes: number;
   tail_count: number;
   created_at: string;
