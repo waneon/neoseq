@@ -37,15 +37,15 @@ impl GraphCore {
                 ) {
                     return Err(invalid("archive manifest and snapshot schemas disagree"));
                 }
-                if let Some(writer) = meta.get("minimum_writer_schema")
+                if let Some(writer) = meta.get(meta::LEGACY_MINIMUM_WRITER_SCHEMA)
                     && !matches!(writer, ValueOrContainer::Value(LoroValue::I64(1..=6)))
                 {
                     return Err(invalid("unsupported archive minimum writer schema"));
                 }
                 migrate_v6(&doc)?;
                 meta.insert(meta::SCHEMA_VERSION, i64::from(SCHEMA_VERSION))?;
-                meta.delete("minimum_writer_schema")?;
-                meta.delete("applied_migrations")?;
+                meta.delete(meta::LEGACY_MINIMUM_WRITER_SCHEMA)?;
+                meta.delete(meta::LEGACY_APPLIED_MIGRATIONS)?;
                 doc.set_next_commit_origin("system:archive-migration");
                 doc.commit();
                 Self::from_snapshot(graph_id, peer_id, &doc.export(ExportMode::Snapshot)?)

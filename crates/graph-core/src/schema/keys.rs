@@ -19,6 +19,9 @@ pub(crate) mod root {
 pub(crate) mod meta {
     pub(crate) const GRAPH_ID: &str = "graph_id";
     pub(crate) const SCHEMA_VERSION: &str = "schema_version";
+    /// Schema-6 bookkeeping the archive migration removes.
+    pub(crate) const LEGACY_MINIMUM_WRITER_SCHEMA: &str = "minimum_writer_schema";
+    pub(crate) const LEGACY_APPLIED_MIGRATIONS: &str = "applied_migrations";
 }
 
 /// One document record in a home map.

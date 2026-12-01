@@ -55,7 +55,7 @@ pub(crate) struct CausalChanges {
 }
 
 impl CausalChanges {
-    /// (whole document, headers, documents, blocks) — for tests.
+    /// (whole document, headers, documents, blocks), for tests.
     #[cfg(test)]
     pub(crate) fn scope(&self) -> (bool, usize, usize, usize) {
         (
