@@ -4,7 +4,10 @@
 use crate::{
     CoreError, GraphCore, SCHEMA_VERSION,
     document::StoredPropertyShape,
-    schema::keys::{field, meta, node, record, root},
+    schema::{
+        self,
+        keys::{field, meta, node, record, root},
+    },
 };
 use domain::{Cardinality, GraphId, PropertyField, PropertyType, validate_property_field};
 use loro::{Container, ExportMode, LoroDoc, LoroMap, LoroValue, ValueOrContainer};
@@ -22,7 +25,7 @@ impl GraphCore {
         match document_schema {
             SCHEMA_VERSION | 7 | 8 => Self::from_snapshot(graph_id, peer_id, snapshot),
             6 => {
-                let doc = LoroDoc::from_snapshot(snapshot)?;
+                let doc = schema::doc::open(snapshot, peer_id)?;
                 let meta = doc.get_map(root::META);
                 if !matches!(meta.get(meta::GRAPH_ID), Some(ValueOrContainer::Value(LoroValue::String(value))) if value.as_ref() == graph_id.as_str())
                 {
@@ -39,8 +42,6 @@ impl GraphCore {
                 {
                     return Err(invalid("unsupported archive minimum writer schema"));
                 }
-                crate::core::configure_inline_content(&doc);
-                doc.set_peer_id(peer_id)?;
                 migrate_v6(&doc)?;
                 meta.insert(meta::SCHEMA_VERSION, i64::from(SCHEMA_VERSION))?;
                 meta.delete("minimum_writer_schema")?;

@@ -3,7 +3,9 @@ mod transition;
 
 use self::transition::{CreationSlot, NormalizedTransition};
 use crate::schema::{
-    keys::{builtin, field, meta, node, query_doc, record, root, settings},
+    self,
+    doc::GRAPH_SETTINGS_SCHEMA_VERSION,
+    keys::{builtin, field, inline, meta, node, query_doc, record, root, settings},
     raw::{
         as_map, as_string, as_text, as_tree, child_map, child_text, child_tree, map_bool, map_i64,
         map_string,
@@ -12,8 +14,7 @@ use crate::schema::{
 use crate::{
     SemanticEvent,
     document::{
-        GRAPH_SETTINGS_SCHEMA_VERSION, MAX_DEFAULT_QUERY_TITLE, MAX_ENTITY_NAME_BYTES,
-        PAGE_REFERENCE_CHAR, PAGE_REFERENCE_MARK, QUERY_PLAN_STATE_VERSION, StoredPlanState,
+        MAX_DEFAULT_QUERY_TITLE, MAX_ENTITY_NAME_BYTES, QUERY_PLAN_STATE_VERSION, StoredPlanState,
         StoredPropertyShape, decode_query_plan_state, validate_causal_document,
     },
 };
@@ -33,10 +34,9 @@ use domain::{
     validate_property_shape, validate_property_target, validate_property_write,
 };
 use loro::{
-    Container, ContainerID, ContainerTrait, ExpandType, ExportMode, ID, IdSpan, Index, LoroDoc,
-    LoroEncodeError, LoroError, LoroMap, LoroText, LoroTree, LoroValue, StyleConfig,
-    StyleConfigMap, Subscription, TextDelta, TreeID, TreeParentId, UndoManager, ValueOrContainer,
-    VersionVector, event::Diff,
+    Container, ContainerID, ContainerTrait, ExportMode, ID, IdSpan, Index, LoroDoc,
+    LoroEncodeError, LoroError, LoroMap, LoroText, LoroTree, LoroValue, Subscription, TextDelta,
+    TreeID, TreeParentId, UndoManager, ValueOrContainer, VersionVector, event::Diff,
 };
 use query::{IndexChange, IndexDelta, IndexUnit, IndexUnitId, derive_plan_source};
 use sha2::{Digest, Sha256};
@@ -598,42 +598,9 @@ fn local_undo(doc: &LoroDoc) -> UndoManager {
     undo
 }
 
-pub(crate) fn configure_inline_content(doc: &LoroDoc) {
-    let mut styles = StyleConfigMap::default_rich_text_config();
-    styles.insert(
-        PAGE_REFERENCE_MARK.into(),
-        StyleConfig::new().expand(ExpandType::None),
-    );
-    doc.config_text_style(styles);
-}
-
-pub(crate) fn new_document(
-    graph_id: &GraphId,
-    peer_id: u64,
-    now: &str,
-) -> Result<LoroDoc, CoreError> {
-    let doc = LoroDoc::new();
-    configure_inline_content(&doc);
-    doc.set_peer_id(peer_id)?;
-    let meta = doc.get_map(root::META);
-    meta.insert(meta::GRAPH_ID, graph_id.as_str())?;
-    meta.insert(meta::SCHEMA_VERSION, i64::from(SCHEMA_VERSION))?;
-    let settings = doc.get_map(root::GRAPH_SETTINGS);
-    settings.insert(
-        settings::SCHEMA_VERSION,
-        i64::from(GRAPH_SETTINGS_SCHEMA_VERSION),
-    )?;
-    let _ = settings.ensure_mergeable_map(settings::DEFAULT_QUERIES)?;
-    let _ = doc.get_map(root::ENTITIES);
-    doc.set_next_commit_origin("system:init");
-    doc.set_next_commit_message(&format!("initialize graph at {now}"));
-    doc.commit();
-    Ok(doc)
-}
-
 impl GraphCore {
     pub fn new(graph_id: GraphId, peer_id: u64, now: &str) -> Result<Self, CoreError> {
-        let doc = new_document(&graph_id, peer_id, now)?;
+        let doc = schema::doc::create(&graph_id, peer_id, now)?;
         let undo = local_undo(&doc);
         Ok(Self {
             graph_id,
@@ -665,10 +632,7 @@ impl GraphCore {
         peer_id: u64,
         snapshot: &[u8],
     ) -> Result<Self, CoreError> {
-        let doc = LoroDoc::from_snapshot(snapshot)?;
-        configure_inline_content(&doc);
-        doc.set_peer_id(peer_id)?;
-        enable_outlines(&doc)?;
+        let doc = schema::doc::open(snapshot, peer_id)?;
         let undo = local_undo(&doc);
         Ok(Self {
             graph_id,
@@ -698,7 +662,7 @@ impl GraphCore {
 
     /// Replays a durable Tail while preserving current-schema invariants.
     pub fn import_recovery_update(&mut self, update: &[u8]) -> Result<(), CoreError> {
-        let candidate = self.doc.fork();
+        let candidate = schema::doc::fork(&self.doc)?;
         let status = candidate.import(update)?;
         if status.pending.is_some() {
             return Err(CoreError::MissingDependencies);
@@ -733,7 +697,7 @@ impl GraphCore {
         // Validation only reads, so a failure leaves the document as staged.
         verify_schema(&self.doc, &self.graph_id)?;
         validate_entity_names(&self.doc)?;
-        enable_outlines(&self.doc)?;
+        schema::doc::enable_outlines(&self.doc);
         self.reset_local_history();
         Ok(())
     }
@@ -757,14 +721,9 @@ impl GraphCore {
     /// prevents compensating undo/redo operations from leaking into the local
     /// causal frontier. The rare rejection deliberately starts a fresh history
     /// boundary because Loro's old stacks are bound to the discarded document.
-    fn restore_history_backup(&mut self, backup: LoroDoc) -> Result<(), CoreError> {
-        let peer_id = self.doc.peer_id();
+    fn restore_history_backup(&mut self, backup: LoroDoc) {
         self.doc = backup;
-        configure_inline_content(&self.doc);
-        self.doc.set_peer_id(peer_id)?;
-        enable_outlines(&self.doc)?;
         self.reset_local_history();
-        Ok(())
     }
 
     pub fn execute(
@@ -822,20 +781,20 @@ impl GraphCore {
                     self.reset_local_history();
                     return Err(CoreError::HistoryMetadataMismatch);
                 }
-                let backup = self.doc.fork();
+                let backup = schema::doc::fork(&self.doc)?;
                 let changed = match self.undo.undo() {
                     Ok(changed) => changed,
                     Err(error) => {
-                        self.restore_history_backup(backup)?;
+                        self.restore_history_backup(backup);
                         return Err(error.into());
                     }
                 };
                 if !changed {
-                    self.restore_history_backup(backup)?;
+                    self.restore_history_backup(backup);
                     return Err(CoreError::HistoryMetadataMismatch);
                 }
                 if let Err(error) = validate_entity_names(&self.doc) {
-                    self.restore_history_backup(backup)?;
+                    self.restore_history_backup(backup);
                     return Err(error);
                 }
                 let entry = self
@@ -870,20 +829,20 @@ impl GraphCore {
                     self.reset_local_history();
                     return Err(CoreError::HistoryMetadataMismatch);
                 }
-                let backup = self.doc.fork();
+                let backup = schema::doc::fork(&self.doc)?;
                 let changed = match self.undo.redo() {
                     Ok(changed) => changed,
                     Err(error) => {
-                        self.restore_history_backup(backup)?;
+                        self.restore_history_backup(backup);
                         return Err(error.into());
                     }
                 };
                 if !changed {
-                    self.restore_history_backup(backup)?;
+                    self.restore_history_backup(backup);
                     return Err(CoreError::HistoryMetadataMismatch);
                 }
                 if let Err(error) = validate_entity_names(&self.doc) {
-                    self.restore_history_backup(backup)?;
+                    self.restore_history_backup(backup);
                     return Err(error);
                 }
                 let entry = self
@@ -1077,16 +1036,15 @@ impl GraphCore {
         // Validate on a deep fork first: a rejected remote update must not
         // partially enter the canonical document. A fork receives a new random
         // peer, so restore the live server/client peer before it can be adopted.
-        let candidate = self.doc.fork();
-        configure_inline_content(&candidate);
-        candidate.set_peer_id(self.doc.peer_id())?;
+        let candidate = schema::doc::fork(&self.doc)?;
         let status = candidate.import(update)?;
         if status.pending.is_some() {
             return Err(CoreError::MissingDependencies);
         }
         verify_schema(&candidate, &self.graph_id)?;
         validate_entity_names(&candidate)?;
-        enable_outlines(&candidate)?;
+        // Outlines the update created are enabled for the adopting replica.
+        schema::doc::enable_outlines(&candidate);
         Ok(candidate)
     }
 
@@ -1123,9 +1081,7 @@ impl GraphCore {
             return Err(CoreError::CloneTargetMatchesSource);
         }
         let baseline = self.export_gc_checkpoint()?;
-        let doc = LoroDoc::from_snapshot(&baseline)?;
-        configure_inline_content(&doc);
-        doc.set_peer_id(target_peer_id)?;
+        let doc = schema::doc::open(&baseline, target_peer_id)?;
         rewrite_graph_scoped_query_iris(&doc, &source_graph_id, &target_graph_id)?;
         doc.get_map(root::META)
             .insert(meta::GRAPH_ID, target_graph_id.as_str())?;
@@ -1552,7 +1508,7 @@ impl GraphCore {
         // one. Prepare and apply them against a disposable fork in order. Plans
         // may contain fork-local generated TreeIDs, so only portable history
         // scope leaves this validation boundary.
-        let mut staged = self.validation_fork();
+        let mut staged = self.validation_fork()?;
         let mut affected_outlines = Vec::new();
         let mut created_pages = 0;
         let mut created_tags = 0;
@@ -1588,10 +1544,10 @@ impl GraphCore {
         Ok(PreparedBatch { affected_outlines })
     }
 
-    fn validation_fork(&self) -> Self {
-        let doc = self.doc.fork();
+    fn validation_fork(&self) -> Result<Self, CoreError> {
+        let doc = schema::doc::fork(&self.doc)?;
         let undo = local_undo(&doc);
-        Self {
+        Ok(Self {
             graph_id: self.graph_id.clone(),
             doc,
             undo,
@@ -1599,7 +1555,7 @@ impl GraphCore {
             command_order: VecDeque::new(),
             undo_history: Vec::new(),
             redo_history: Vec::new(),
-        }
+        })
     }
 
     fn apply(
@@ -2618,7 +2574,7 @@ fn validate_outline_items<T: InsertableOutlineItem>(
 fn validate_text(value: &str, max: usize) -> Result<(), CoreError> {
     if value.len() > max {
         Err(CoreError::TextTooLong)
-    } else if value.contains(PAGE_REFERENCE_CHAR) {
+    } else if value.contains(inline::PAGE_REFERENCE_ATOM) {
         Err(CoreError::InvalidHierarchy(
             "text contains the reserved page-reference atom".to_owned(),
         ))
@@ -4030,17 +3986,17 @@ fn materialize_block_content(
         };
         let marked_page = attributes
             .as_ref()
-            .and_then(|attributes| attributes.get(PAGE_REFERENCE_MARK))
+            .and_then(|attributes| attributes.get(inline::PAGE_REFERENCE_MARK))
             .and_then(|value| match value {
                 LoroValue::String(value) => PageId::new(value.as_ref()).ok(),
                 _ => None,
             });
-        if marked_page.is_some() && !insert.contains(PAGE_REFERENCE_CHAR) {
+        if marked_page.is_some() && !insert.contains(inline::PAGE_REFERENCE_ATOM) {
             quarantined.push(format!("{owner}:page-reference:mark-without-atom"));
         }
 
         for character in insert.chars() {
-            if character == PAGE_REFERENCE_CHAR {
+            if character == inline::PAGE_REFERENCE_ATOM {
                 if let Some(page_id) = &marked_page {
                     if !plain.is_empty() {
                         content.push(InlineContent::Markdown {
@@ -4405,21 +4361,6 @@ fn collect_tagged_blocks(
     }
     for child in outline.children(node).unwrap_or_default() {
         collect_tagged_blocks(outline, child, tag_id, blocks)?;
-    }
-    Ok(())
-}
-
-pub(crate) fn enable_outlines(doc: &LoroDoc) -> Result<(), CoreError> {
-    let mut outlines = Vec::new();
-    crate::entities::all(doc).for_each(|_, value| {
-        if let Some(owner) = as_map(value)
-            && let Some(outline) = child_tree(&owner, record::OUTLINE)
-        {
-            outlines.push(outline);
-        }
-    });
-    for outline in outlines {
-        outline.enable_fractional_index(0);
     }
     Ok(())
 }

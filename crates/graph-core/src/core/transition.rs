@@ -3,16 +3,16 @@ use super::{
     CoreError, FragmentResolution, GraphCore, HistoryEntry, HistoryPlan, HistoryTarget,
     InsertableOutlineItem, MAX_BLOCK_TEXT_BYTES, MAX_DEFAULT_QUERIES, MAX_ENTITY_NAME_BYTES,
     MAX_PROPERTY_CHANGES, MAX_QUERY_SOURCE_BYTES, MAX_STRUCTURAL_TARGETS, MutationOutcome,
-    OutlineInsertion, PAGE_REFERENCE_CHAR, PAGE_REFERENCE_MARK, as_map, as_tree, bag_contains_key,
-    block_id, clear_property_values, collect_tagged_blocks, decode_bag, default_queries_map,
-    ensure_page_name_available, ensure_property_field, ensure_tag_name_available,
-    initialize_created_node, key, node_has_tag, normalized_query_document, normalized_query_view,
-    property_owner_from_query_owner, property_owner_target, remove_property_field,
-    remove_repeated_value, replace_text, require_block_in, set_repeated, set_single, tree_id,
-    validate_default_query_title, validate_name, validate_text, write_query_document_snapshot,
+    OutlineInsertion, as_map, as_tree, bag_contains_key, block_id, clear_property_values,
+    collect_tagged_blocks, decode_bag, default_queries_map, ensure_page_name_available,
+    ensure_property_field, ensure_tag_name_available, initialize_created_node, key, node_has_tag,
+    normalized_query_document, normalized_query_view, property_owner_from_query_owner,
+    property_owner_target, remove_property_field, remove_repeated_value, replace_text,
+    require_block_in, set_repeated, set_single, tree_id, validate_default_query_title,
+    validate_name, validate_text, write_query_document_snapshot,
 };
 use crate::SemanticEvent;
-use crate::schema::keys::{builtin, node, query_doc, record, settings};
+use crate::schema::keys::{builtin, inline, node, query_doc, record, settings};
 use domain::{
     BlockId, Cardinality, Command, DefaultQueryId, EntityId, HistoryScope, InlineContent,
     LocalDate, OutlineFragment, OutlineFragmentItem, OutlineItem, OutlineOwner, PageId,
@@ -1286,7 +1286,7 @@ impl GraphCore {
                         .iter()
                         .map(|atom| match atom {
                             InlineAtom::Text(value) => value.clone(),
-                            InlineAtom::PageReference(_) => PAGE_REFERENCE_CHAR.to_string(),
+                            InlineAtom::PageReference(_) => inline::PAGE_REFERENCE_ATOM.to_string(),
                         })
                         .collect();
                     current.replace_range(start..end, &inserted);
@@ -1902,7 +1902,7 @@ impl GraphCore {
                 .iter()
                 .map(|atom| match atom {
                     InlineAtom::Text(value) => value.len(),
-                    InlineAtom::PageReference(_) => PAGE_REFERENCE_CHAR.len_utf8(),
+                    InlineAtom::PageReference(_) => inline::PAGE_REFERENCE_ATOM.len_utf8(),
                 })
                 .sum::<usize>();
             if stored_bytes > MAX_BLOCK_TEXT_BYTES {
@@ -2058,7 +2058,7 @@ impl GraphCore {
         for item in content {
             match item {
                 InlineContent::Markdown { value } => {
-                    if value.contains(PAGE_REFERENCE_CHAR) {
+                    if value.contains(inline::PAGE_REFERENCE_ATOM) {
                         return Err(CoreError::InvalidHierarchy(
                             "plain block content contains the reserved reference atom".into(),
                         ));
@@ -2074,7 +2074,7 @@ impl GraphCore {
                 }
                 InlineContent::PageReference { page_id } => {
                     self.require_live_page(page_id)?;
-                    bytes = bytes.saturating_add(PAGE_REFERENCE_CHAR.len_utf8());
+                    bytes = bytes.saturating_add(inline::PAGE_REFERENCE_ATOM.len_utf8());
                     atoms.push(InlineAtom::PageReference(page_id.clone()));
                 }
             }
@@ -2633,10 +2633,10 @@ impl GraphCore {
                     }
                 }
                 InlineAtom::PageReference(page_id) => {
-                    text.insert(position, &PAGE_REFERENCE_CHAR.to_string())?;
+                    text.insert(position, &inline::PAGE_REFERENCE_ATOM.to_string())?;
                     text.mark(
                         position..position + 1,
-                        PAGE_REFERENCE_MARK,
+                        inline::PAGE_REFERENCE_MARK,
                         page_id.as_str(),
                     )?;
                     position += 1;
@@ -3198,7 +3198,7 @@ mod tests {
             assert_eq!(transition.footprint.blocks.len(), 1);
             assert_eq!(transition.history.entry.undo_candidates.len(), 1);
 
-            let mut variant = core.validation_fork();
+            let mut variant = core.validation_fork().unwrap();
             let changed = variant
                 .execute(
                     CommandEnvelope {
@@ -3261,7 +3261,7 @@ mod tests {
                 "t1",
             );
         }
-        let initial = "a".repeat(MAX_BLOCK_TEXT_BYTES - PAGE_REFERENCE_CHAR.len_utf8());
+        let initial = "a".repeat(MAX_BLOCK_TEXT_BYTES - inline::PAGE_REFERENCE_ATOM.len_utf8());
         let index = initial.chars().count();
         let block_id = core
             .execute(

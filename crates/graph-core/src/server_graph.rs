@@ -5,8 +5,9 @@
 //! and graph identity makes that boundary structural instead of conventional.
 
 use crate::{
-    core::{CoreError, configure_inline_content, new_document},
+    core::CoreError,
     document::{CausalChanges, validate_causal_changes, validate_causal_document},
+    schema,
 };
 use domain::GraphId;
 use loro::{ExportMode, LoroDoc, VersionVector};
@@ -21,10 +22,7 @@ pub struct ServerGraph {
 /// A deep copy; it costs a snapshot round trip of the whole document.
 impl Clone for ServerGraph {
     fn clone(&self) -> Self {
-        let doc = self.doc.fork();
-        configure_inline_content(&doc);
-        doc.set_peer_id(self.doc.peer_id())
-            .expect("a fork accepts its origin's peer ID");
+        let doc = schema::doc::fork(&self.doc).expect("a fork accepts its origin's peer ID");
         Self {
             graph_id: self.graph_id.clone(),
             doc,
@@ -34,7 +32,7 @@ impl Clone for ServerGraph {
 
 impl ServerGraph {
     pub fn new(graph_id: GraphId, peer_id: u64, now: &str) -> Result<Self, CoreError> {
-        let doc = new_document(&graph_id, peer_id, now)?;
+        let doc = schema::doc::create(&graph_id, peer_id, now)?;
         Ok(Self { graph_id, doc })
     }
 
@@ -45,9 +43,7 @@ impl ServerGraph {
         peer_id: u64,
         checkpoint: &[u8],
     ) -> Result<Self, CoreError> {
-        let doc = LoroDoc::from_snapshot(checkpoint)?;
-        configure_inline_content(&doc);
-        doc.set_peer_id(peer_id)?;
+        let doc = schema::doc::open(checkpoint, peer_id)?;
         validate_causal_document(&doc, &graph_id)?;
         Ok(Self { graph_id, doc })
     }
@@ -208,16 +204,14 @@ mod tests {
     }
 
     fn query_checkpoint() -> Vec<u8> {
-        let doc = new_document(&graph_id(), 11, "t0").unwrap();
+        let doc = schema::doc::create(&graph_id(), 11, "t0").unwrap();
         query_document(&doc);
         doc.commit();
         doc.export(ExportMode::Snapshot).unwrap()
     }
 
     fn snapshot_with_plan_state(checkpoint: &[u8], peer_id: u64, encoded: &str) -> Vec<u8> {
-        let doc = LoroDoc::from_snapshot(checkpoint).unwrap();
-        configure_inline_content(&doc);
-        doc.set_peer_id(peer_id).unwrap();
+        let doc = schema::doc::open(checkpoint, peer_id).unwrap();
         query_definition(&doc)
             .insert("plan_state", encoded)
             .unwrap();
@@ -226,9 +220,7 @@ mod tests {
     }
 
     fn update_with_plan_state(checkpoint: &[u8], peer_id: u64, encoded: &str) -> Vec<u8> {
-        let doc = LoroDoc::from_snapshot(checkpoint).unwrap();
-        configure_inline_content(&doc);
-        doc.set_peer_id(peer_id).unwrap();
+        let doc = schema::doc::open(checkpoint, peer_id).unwrap();
         let baseline = doc.oplog_vv();
         query_definition(&doc)
             .insert("plan_state", encoded)
@@ -348,7 +340,7 @@ mod tests {
     mod change_scoped_admission {
         use super::super::import_recording;
         use super::*;
-        use crate::document::{PAGE_REFERENCE_CHAR, PAGE_REFERENCE_MARK};
+        use crate::schema::keys::inline;
         use domain::{
             BlockId, EntityId, EntityKind, InlineContent, LocalDate, OutlineItem, OutlineOwner,
             PropertyKey, PropertyOwner, PropertyValue, TagId,
@@ -406,8 +398,7 @@ mod tests {
             /// A raw update from another replica, and whether a full
             /// validation of its result would accept it.
             fn forge(&self, edit: impl FnOnce(&LoroDoc)) -> (Vec<u8>, bool) {
-                let doc = self.room.doc.fork();
-                configure_inline_content(&doc);
+                let doc = schema::doc::fork(&self.room.doc).unwrap();
                 doc.set_peer_id(99).unwrap();
                 let baseline = doc.oplog_vv();
                 edit(&doc);
@@ -561,9 +552,11 @@ mod tests {
                     "dangling page reference",
                     Box::new(|_, page| {
                         let content = child_text(&first_block(page), "content");
-                        content.insert(0, &PAGE_REFERENCE_CHAR.to_string()).unwrap();
                         content
-                            .mark(0..1, PAGE_REFERENCE_MARK, "missing-page")
+                            .insert(0, &inline::PAGE_REFERENCE_ATOM.to_string())
+                            .unwrap();
+                        content
+                            .mark(0..1, inline::PAGE_REFERENCE_MARK, "missing-page")
                             .unwrap();
                     }),
                 ),
@@ -589,7 +582,9 @@ mod tests {
                     "reserved atom in a title",
                     Box::new(|_, page| {
                         let title = child_text(&child_map(page, "root"), "content");
-                        title.insert(0, &PAGE_REFERENCE_CHAR.to_string()).unwrap();
+                        title
+                            .insert(0, &inline::PAGE_REFERENCE_ATOM.to_string())
+                            .unwrap();
                     }),
                 ),
                 (

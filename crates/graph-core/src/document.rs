@@ -6,7 +6,8 @@
 
 use crate::core::CoreError;
 use crate::schema::{
-    keys::{builtin, field, meta, node, query_doc, record, root, settings},
+    doc::GRAPH_SETTINGS_SCHEMA_VERSION,
+    keys::{builtin, field, inline, meta, node, query_doc, record, root, settings},
     raw::{as_string, child_map, map_bool, map_i64, map_string, map_u32},
 };
 use domain::{
@@ -21,11 +22,8 @@ use loro::{
 };
 use std::collections::BTreeSet;
 
-pub(crate) const GRAPH_SETTINGS_SCHEMA_VERSION: u32 = 1;
 pub(crate) const MAX_DEFAULT_QUERY_TITLE: usize = 80;
 pub(crate) const MAX_ENTITY_NAME_BYTES: usize = 1024;
-pub(crate) const PAGE_REFERENCE_MARK: &str = "neoseq.page-reference";
-pub(crate) const PAGE_REFERENCE_CHAR: char = '\u{fffc}';
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct StoredPropertyShape {
@@ -431,7 +429,7 @@ fn validate_inline_page_references(
         };
         let reference = attributes
             .as_ref()
-            .and_then(|attributes| attributes.get(PAGE_REFERENCE_MARK));
+            .and_then(|attributes| attributes.get(inline::PAGE_REFERENCE_MARK));
         match reference {
             Some(LoroValue::String(raw)) => {
                 let page_id = PageId::new(raw.as_ref()).map_err(|_| {
@@ -440,7 +438,7 @@ fn validate_inline_page_references(
                 if !homes.contains(&page_id)
                     || insert
                         .chars()
-                        .any(|character| character != PAGE_REFERENCE_CHAR)
+                        .any(|character| character != inline::PAGE_REFERENCE_ATOM)
                 {
                     return Err(invalid(format!("{owner}: page reference atom is invalid")));
                 }
@@ -450,7 +448,7 @@ fn validate_inline_page_references(
                     "{owner}: page reference identity is not a string"
                 )));
             }
-            None if insert.contains(PAGE_REFERENCE_CHAR) => {
+            None if insert.contains(inline::PAGE_REFERENCE_ATOM) => {
                 return Err(invalid(format!("{owner}: unmarked page reference atom")));
             }
             None => {}
@@ -760,7 +758,7 @@ fn validate_entity_name(
     require_nonempty: bool,
     enforce_atomic_limit: bool,
 ) -> Result<(), CoreError> {
-    if value.contains(PAGE_REFERENCE_CHAR) {
+    if value.contains(inline::PAGE_REFERENCE_ATOM) {
         return Err(invalid(format!(
             "{entity} name contains the reserved page-reference atom"
         )));

@@ -43,6 +43,14 @@ pub(crate) mod node {
     pub(crate) const TAG_REFS: &str = "tag_refs";
 }
 
+/// Inline page references inside node content text.
+pub(crate) mod inline {
+    /// Text mark whose value is the referenced page ID.
+    pub(crate) const PAGE_REFERENCE_MARK: &str = "neoseq.page-reference";
+    /// The one character a page reference mark covers.
+    pub(crate) const PAGE_REFERENCE_ATOM: char = '\u{fffc}';
+}
+
 /// One property field: a regular child-container generation selected by the
 /// containing bag's LWW register.
 pub(crate) mod field {
