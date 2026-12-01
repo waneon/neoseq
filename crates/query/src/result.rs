@@ -34,7 +34,7 @@ impl GraphIndex {
             .iter()
             .map(|column| {
                 let mut companion = |suffix: &str| {
-                    plan::moment_time_key(column).map(|_| {
+                    plan::semantics::moment_time_key(column).map(|_| {
                         let mut id = format!("{}:{suffix}", column.id);
                         while !ids.insert(id.clone()) {
                             id.push(':');
@@ -78,9 +78,10 @@ impl GraphIndex {
                     self.project_field(&iri, &column.source, plan.subject, &mut remaining)?
                 };
                 values.insert(column.id.clone(), field);
-                if let (Some(key), Some(id)) =
-                    (plan::moment_time_key(column), &descriptor.time_column)
-                {
+                if let (Some(key), Some(id)) = (
+                    plan::semantics::moment_time_key(column),
+                    &descriptor.time_column,
+                ) {
                     values.insert(
                         id.clone(),
                         self.project_field(
@@ -134,8 +135,8 @@ impl GraphIndex {
         kind: PlanSubject,
         remaining: &mut ResultBudget,
     ) -> Result<Vec<RdfTerm>, QueryError> {
-        let predicate =
-            plan::column_predicate(source, kind)?.expect("subject is carried by the selected row");
+        let predicate = plan::project::column_predicate(source, kind)?
+            .expect("subject is carried by the selected row");
         let mut values = Vec::new();
         for quad in self.store.quads_for_pattern(
             Some(subject.as_ref().into()),
