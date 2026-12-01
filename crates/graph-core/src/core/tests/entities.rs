@@ -754,7 +754,7 @@ fn clone_snapshot_gets_a_new_graph_identity_without_losing_graph_state() {
         .get("properties")
         .and_then(as_map)
         .unwrap();
-    let document = require_query_document(&bag).unwrap();
+    let document = crate::schema::field::require_document(&bag, &key(QUERY_PROPERTY_KEY)).unwrap();
     let source = decode_query_document(&document).unwrap().views[0]
         .definition
         .source

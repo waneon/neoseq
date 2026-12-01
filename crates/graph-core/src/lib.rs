@@ -8,6 +8,7 @@ mod document;
 #[cfg(test)]
 mod merge_law_tests;
 mod persistence;
+mod policy;
 mod runtime;
 mod schema;
 mod server_graph;

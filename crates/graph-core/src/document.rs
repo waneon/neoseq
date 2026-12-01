@@ -5,16 +5,17 @@
 //! projection, compiling a query, or applying editor policy.
 
 use crate::core::CoreError;
+use crate::policy;
 use crate::schema::{
     doc::GRAPH_SETTINGS_SCHEMA_VERSION,
     entity::{EntityRecord, KindRegister, Layout, RecordIssue},
-    keys::{builtin, field, inline, meta, node, query_doc, record, root, settings},
-    raw::{as_string, child_map, map_bool, map_i64, map_string, map_u32},
+    field::{self, Payload},
+    keys::{builtin, inline, meta, node, query_doc, record, root, settings},
+    raw::{as_string, map_bool, map_i64, map_string, map_u32},
 };
 use domain::{
-    Cardinality, DefaultQueryId, GraphId, PageId, PropertyKey, PropertyType, PropertyValue,
-    QUERY_DOCUMENT_SCHEMA, QUERY_DOCUMENT_VERSION, QUERY_LANGUAGE, QueryPlan, QueryViewColumn,
-    QueryViewId, TagId, validate_property, validate_property_shape,
+    Cardinality, DefaultQueryId, EntityKind, GraphId, PageId, PropertyType, QUERY_DOCUMENT_SCHEMA,
+    QUERY_DOCUMENT_VERSION, QUERY_LANGUAGE, QueryPlan, QueryViewColumn, QueryViewId, TagId,
 };
 use loro::{
     Container, Index, LoroDoc, LoroMap, LoroText, LoroTree, LoroValue, TextDelta, TreeExternalDiff,
@@ -22,15 +23,6 @@ use loro::{
     event::{ContainerDiff, Diff, DiffEvent},
 };
 use std::collections::BTreeSet;
-
-pub(crate) const MAX_DEFAULT_QUERY_TITLE: usize = 80;
-pub(crate) const MAX_ENTITY_NAME_BYTES: usize = 1024;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct StoredPropertyShape {
-    pub(crate) value_type: PropertyType,
-    pub(crate) cardinality: Cardinality,
-}
 
 /// The explicit Raw state prevents legacy plan slots from becoming
 /// authoritative again after a plan is removed.
@@ -254,8 +246,8 @@ fn validate_document(
         )));
     }
     let outline = match expected {
-        Layout::Page => validate_page_header(&record.page_id(), record.map())?,
-        Layout::LegacyTag => validate_tag_header(&record.tag_id(), record.map())?,
+        Layout::Page => validate_page_header(&record)?,
+        Layout::LegacyTag => validate_tag_header(&record)?,
     };
     if with_outline {
         let owner = owner_label(&record);
@@ -311,7 +303,9 @@ fn validate_metadata(doc: &LoroDoc, graph_id: &GraphId) -> Result<(), CoreError>
 }
 
 /// A page record without its blocks; returns its outline.
-fn validate_page_header(page_id: &PageId, page: &LoroMap) -> Result<LoroTree, CoreError> {
+fn validate_page_header(record: &EntityRecord) -> Result<LoroTree, CoreError> {
+    let page_id = record.id();
+    let page = record.map();
     let root = required_child_map(page, record::ROOT, &format!("page {page_id} root"))?;
     let text = required_child_text(&root, node::CONTENT, &format!("page {page_id} title"))?;
     let register = match page.get(record::NAME) {
@@ -331,7 +325,7 @@ fn validate_page_header(page_id: &PageId, page: &LoroMap) -> Result<LoroTree, Co
     )?;
     validate_tag_references(&tag_refs, &format!("page {page_id}"))?;
     validate_property_bag(&properties, &format!("page {page_id} properties"))?;
-    let deleted = validate_lifecycle(&properties, true, &format!("page {page_id}"))?;
+    validate_lifecycle(&properties, true, &format!("page {page_id}"))?;
 
     let kind = validate_single_string_property(
         &properties,
@@ -343,15 +337,16 @@ fn validate_page_header(page_id: &PageId, page: &LoroMap) -> Result<LoroTree, Co
     if kind != builtin::PAGE_KIND_REGULAR && kind != builtin::PAGE_KIND_JOURNAL {
         return Err(invalid(format!("page {page_id} kind is invalid")));
     }
-    let require_name = !deleted && kind == builtin::PAGE_KIND_REGULAR;
+    let require_name = policy::name_required(record.kind(), &properties);
+    let entity = entity_label(record);
     if let Some(name) = &register {
-        validate_entity_name(name, "page", require_name, true)?;
+        policy::check_stored_name(name, entity, require_name, true)?;
     }
     // Without a register the schema-8 text is the name; beside one it is an
     // emptied leftover that still may not hold an atom.
-    validate_entity_name(
+    policy::check_stored_name(
         &text.to_string(),
-        "page",
+        entity,
         register.is_none() && require_name,
         false,
     )?;
@@ -359,7 +354,9 @@ fn validate_page_header(page_id: &PageId, page: &LoroMap) -> Result<LoroTree, Co
 }
 
 /// A tag record without its blocks; returns its outline.
-fn validate_tag_header(tag_id: &TagId, tag: &LoroMap) -> Result<LoroTree, CoreError> {
+fn validate_tag_header(record: &EntityRecord) -> Result<LoroTree, CoreError> {
+    let tag_id = record.id();
+    let tag = record.map();
     let name = map_string(tag, record::NAME)
         .ok_or_else(|| invalid(format!("tag {tag_id} name is missing or invalid")))?;
     let properties =
@@ -367,13 +364,18 @@ fn validate_tag_header(tag_id: &TagId, tag: &LoroMap) -> Result<LoroTree, CoreEr
     let defaults = required_child_map(tag, record::DEFAULTS, &format!("tag {tag_id} defaults"))?;
     validate_property_bag(&properties, &format!("tag {tag_id} properties"))?;
     validate_property_bag(&defaults, &format!("tag {tag_id} defaults"))?;
-    let deleted = validate_lifecycle(&properties, true, &format!("tag {tag_id}"))?;
+    validate_lifecycle(&properties, true, &format!("tag {tag_id}"))?;
     // A conversion to a page adds the node's tag references in place.
     if let Some(value) = tag.get(node::TAG_REFS) {
         let tag_refs = required_map(Some(value), &format!("tag {tag_id} tag references"))?;
         validate_tag_references(&tag_refs, &format!("tag {tag_id}"))?;
     }
-    validate_entity_name(&name, "tag", !deleted, true)?;
+    policy::check_stored_name(
+        &name,
+        entity_label(record),
+        policy::name_required(record.kind(), &properties),
+        true,
+    )?;
     required_child_tree(tag, record::OUTLINE, &format!("tag {tag_id} outline"))
 }
 
@@ -491,119 +493,37 @@ fn validate_single_string_property(
     required: bool,
     owner: &str,
 ) -> Result<Option<String>, CoreError> {
-    let key = PropertyKey::new(raw_key).expect("static property key");
-    let Some(field) = child_map(properties, raw_key) else {
-        if required {
-            return Err(invalid(format!("{owner}: property {raw_key} is missing")));
-        }
-        return Ok(None);
+    let label = format!("{owner}: property {raw_key}");
+    let stored = match field::decode_in(properties, raw_key) {
+        None if required => return Err(invalid(format!("{label} is missing"))),
+        None => return Ok(None),
+        Some(stored) => stored.map_err(|issue| invalid(issue.describe(&label)))?,
     };
-    let shape = stored_property_shape(&field, &format!("{owner}: property {raw_key}"))?;
-    if shape.value_type != PropertyType::String || shape.cardinality != Cardinality::Single {
-        return Err(invalid(format!(
-            "{owner}: property {raw_key} shape is invalid"
-        )));
+    if stored.shape.value_type != PropertyType::String
+        || stored.shape.cardinality != Cardinality::Single
+    {
+        return Err(invalid(format!("{label} shape is invalid")));
     }
-
-    let encoded = field
-        .get(field::SINGLE)
-        .and_then(as_string)
-        .ok_or_else(|| invalid(format!("{owner}: property {raw_key} value is missing")))?;
-    let value: PropertyValue = serde_json::from_str(&encoded)?;
-    validate_property(&key, &value, Cardinality::Single)?;
-    match value {
-        PropertyValue::String(value) => Ok(Some(value)),
-        _ => Err(invalid(format!(
-            "{owner}: property {raw_key} value is invalid"
-        ))),
-    }
+    stored
+        .single_string()
+        .map(|value| Some(value.to_owned()))
+        .ok_or_else(|| invalid(format!("{label} value is missing")))
 }
 
+/// Every field of a bag, strictly: any issue the codec reports is an error.
 fn validate_property_bag(properties: &LoroMap, owner: &str) -> Result<(), CoreError> {
     for raw_key in properties.keys() {
-        let key = PropertyKey::new(raw_key.to_string())
-            .map_err(|_| invalid(format!("{owner}: property key is invalid: {raw_key}")))?;
-        let field = required_map(
-            properties.get(&raw_key),
-            &format!("{owner}: property {raw_key}"),
-        )?;
         let label = format!("{owner}: property {raw_key}");
-        let shape = stored_property_shape(&field, &label)?;
-        validate_property_shape(&key, shape.value_type, shape.cardinality)?;
-
-        let payload_key = match (shape.value_type, shape.cardinality) {
-            (PropertyType::Document, Cardinality::Single) => field::DOCUMENT,
-            (PropertyType::Document, Cardinality::Set) => {
-                return Err(invalid(format!("{label} document cardinality is invalid")));
-            }
-            (_, Cardinality::Single) => field::SINGLE,
-            (_, Cardinality::Set) => field::SET,
-        };
-        for slot in field.keys() {
-            if slot.as_ref() != field::SHAPE && slot.as_ref() != payload_key {
-                return Err(invalid(format!("{label} contains an invalid slot: {slot}")));
-            }
-        }
-
-        match (shape.value_type, shape.cardinality) {
-            (PropertyType::Document, Cardinality::Single) => {
-                let document = required_child_map(&field, field::DOCUMENT, &label)?;
-                validate_query_document(&document, &label)?;
-            }
-            (PropertyType::Document, Cardinality::Set) => unreachable!(),
-            (_, Cardinality::Single) => {
-                if let Some(value) = field.get(field::SINGLE) {
-                    validate_stored_property_value(value, &key, shape, &label)?;
-                }
-            }
-            (_, Cardinality::Set) => {
-                let values = required_child_map(&field, field::SET, &label)?;
-                for member in values.keys() {
-                    let value = values.get(&member).ok_or_else(|| {
-                        invalid(format!("{label} member disappeared during validation"))
-                    })?;
-                    let decoded = validate_stored_property_value(value, &key, shape, &label)?;
-                    if member.as_ref() != property_member_slot(&decoded)? {
-                        return Err(invalid(format!("{label} member identity is invalid")));
-                    }
-                }
-            }
+        let value = properties
+            .get(&raw_key)
+            .ok_or_else(|| invalid(format!("{label} disappeared during validation")))?;
+        let stored =
+            field::decode(&raw_key, value).map_err(|issue| invalid(issue.describe(&label)))?;
+        if let Payload::Document(document) = &stored.payload {
+            validate_query_document(document, &label)?;
         }
     }
     Ok(())
-}
-
-fn stored_property_shape(field: &LoroMap, label: &str) -> Result<StoredPropertyShape, CoreError> {
-    let encoded = field
-        .get(field::SHAPE)
-        .and_then(as_string)
-        .ok_or_else(|| invalid(format!("{label} shape is missing or invalid")))?;
-    serde_json::from_str(&encoded).map_err(|_| invalid(format!("{label} shape is invalid")))
-}
-
-fn validate_stored_property_value(
-    value: ValueOrContainer,
-    key: &PropertyKey,
-    shape: StoredPropertyShape,
-    label: &str,
-) -> Result<PropertyValue, CoreError> {
-    let encoded = as_string(value)
-        .ok_or_else(|| invalid(format!("{label} value is not an atomic string")))?;
-    let value: PropertyValue =
-        serde_json::from_str(&encoded).map_err(|_| invalid(format!("{label} value is invalid")))?;
-    if value.property_type() != shape.value_type {
-        return Err(invalid(format!(
-            "{label} value type does not match its shape"
-        )));
-    }
-    validate_property(key, &value, shape.cardinality)?;
-    Ok(value)
-}
-
-fn property_member_slot(value: &PropertyValue) -> Result<String, CoreError> {
-    use sha2::{Digest, Sha256};
-
-    Ok(hex::encode(Sha256::digest(serde_json::to_vec(value)?)))
 }
 
 fn validate_graph_settings(doc: &LoroDoc) -> Result<(), CoreError> {
@@ -631,7 +551,7 @@ fn validate_graph_settings(doc: &LoroDoc) -> Result<(), CoreError> {
         }
         let title = map_string(&entry, settings::ENTRY_TITLE)
             .ok_or_else(|| invalid(format!("default query {query_id} title is invalid")))?;
-        if title.chars().count() > MAX_DEFAULT_QUERY_TITLE {
+        if title.chars().count() > policy::MAX_DEFAULT_QUERY_TITLE {
             return Err(invalid(format!(
                 "default query {query_id} title is too long"
             )));
@@ -765,34 +685,11 @@ pub(crate) fn decode_query_plan_state(
     }
 }
 
-fn validate_entity_name(
-    value: &str,
-    entity: &'static str,
-    require_nonempty: bool,
-    enforce_atomic_limit: bool,
-) -> Result<(), CoreError> {
-    if value.contains(inline::PAGE_REFERENCE_ATOM) {
-        return Err(invalid(format!(
-            "{entity} name contains the reserved page-reference atom"
-        )));
+fn entity_label(record: &EntityRecord) -> &'static str {
+    match record.kind() {
+        EntityKind::Page => "page",
+        EntityKind::Tag => "tag",
     }
-    // A schema-8 page title was collaborative text, so concurrent valid edits
-    // may exceed the command limit. A name register is atomic and cannot.
-    if enforce_atomic_limit && value.len() > MAX_ENTITY_NAME_BYTES {
-        return Err(CoreError::TextTooLong);
-    }
-    if require_nonempty && canonical_entity_name(value).is_empty() {
-        return Err(CoreError::EmptyName { entity });
-    }
-    Ok(())
-}
-
-fn canonical_entity_name(value: &str) -> String {
-    value
-        .split_whitespace()
-        .map(str::to_lowercase)
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 fn invalid(message: String) -> CoreError {

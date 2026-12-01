@@ -2,6 +2,7 @@
 
 pub(crate) mod doc;
 pub(crate) mod entity;
+pub(crate) mod field;
 pub(crate) mod keys;
 pub(crate) mod raw;
 pub(crate) mod walk;

@@ -1,20 +1,19 @@
 use super::outline::{MergePlan, MovePlan, OutlinePlan, ReparentDestination, ReparentPlan};
 use super::{
     CoreError, FragmentResolution, GraphCore, HistoryEntry, HistoryPlan, HistoryTarget,
-    InsertableOutlineItem, MAX_BLOCK_TEXT_BYTES, MAX_DEFAULT_QUERIES, MAX_ENTITY_NAME_BYTES,
-    MAX_PROPERTY_CHANGES, MAX_QUERY_SOURCE_BYTES, MAX_STRUCTURAL_TARGETS, MutationOutcome,
-    OutlineInsertion, as_map, as_tree, bag_contains_key, block_id, clear_property_values,
-    collect_tagged_blocks, decode_bag, default_queries_map, ensure_page_name_available,
-    ensure_property_field, ensure_tag_name_available, initialize_created_node, key, node_has_tag,
+    InsertableOutlineItem, MAX_QUERY_SOURCE_BYTES, MutationOutcome, OutlineInsertion, as_tree,
+    block_id, collect_tagged_blocks, decode_bag, default_queries_map, ensure_page_name_available,
+    ensure_tag_name_available, initialize_created_node, key, node_has_tag,
     normalized_query_document, normalized_query_view, property_owner_from_query_owner,
-    property_owner_target, remove_property_field, remove_repeated_value, replace_text,
-    require_block_in, set_repeated, set_single, tree_id, validate_default_query_title,
-    validate_name, validate_text, write_query_document_snapshot,
+    property_owner_target, replace_text, require_block_in, tree_id, validate_default_query_title,
+    write_query_document_snapshot,
 };
 use crate::SemanticEvent;
+use crate::policy;
 use crate::schema::{
-    entity,
+    entity, field,
     keys::{builtin, inline, node, query_doc, record, settings},
+    raw::as_map,
 };
 use domain::{
     BlockId, Cardinality, Command, DefaultQueryId, EntityId, HistoryScope, InlineContent,
@@ -978,8 +977,7 @@ impl GraphCore {
         let transition = match command {
             Command::SetEntityKind { id, kind } => {
                 let record = self.require_live_page(id)?;
-                let (properties, _) = decode_bag(&self.page_properties(id)?);
-                if super::is_journal_page(&properties) {
+                if policy::has_journal_kind(&self.page_properties(id)?) {
                     return Err(CoreError::InvalidHierarchy(
                         "journals cannot change document kind".into(),
                     ));
@@ -998,7 +996,7 @@ impl GraphCore {
                 )
             }
             Command::EnsurePage { page_id, title } => {
-                validate_entity_name(title, "page")?;
+                policy::check_new_name(title, "page")?;
                 if !entity::contains(&self.doc, page_id.as_str()) {
                     ensure_page_name_available(&self.doc, page_id, title)?;
                 }
@@ -1014,7 +1012,7 @@ impl GraphCore {
                 })
             }
             Command::RenamePage { page_id, title } => {
-                validate_entity_name(title, "page")?;
+                policy::check_new_name(title, "page")?;
                 self.require_page(page_id)?;
                 ensure_page_name_available(&self.doc, page_id, title)?;
                 NormalizedTransition::new(
@@ -1050,7 +1048,7 @@ impl GraphCore {
                     .require_page(page_id)?
                     .name()
                     .ok_or_else(|| CoreError::PageNotFound(page_id.clone()))?;
-                validate_name(&title, "page")?;
+                policy::require_name(&title, "page")?;
                 ensure_page_name_available(&self.doc, page_id, &title)?;
                 NormalizedTransition::new(
                     SemanticEvent::PageRestored,
@@ -1066,7 +1064,7 @@ impl GraphCore {
                 )
             }
             Command::EnsureTag { tag_id, name } => {
-                validate_entity_name(name, "tag")?;
+                policy::check_new_name(name, "tag")?;
                 if !entity::contains(&self.doc, tag_id.as_str()) {
                     ensure_tag_name_available(&self.doc, tag_id, name)?;
                 }
@@ -1076,7 +1074,7 @@ impl GraphCore {
                 })
             }
             Command::RenameTag { tag_id, name } => {
-                validate_entity_name(name, "tag")?;
+                policy::check_new_name(name, "tag")?;
                 self.require_tag(tag_id)?;
                 ensure_tag_name_available(&self.doc, tag_id, name)?;
                 NormalizedTransition::new(
@@ -1113,7 +1111,7 @@ impl GraphCore {
                 let name = tag
                     .name()
                     .ok_or_else(|| CoreError::TagNotFound(tag_id.clone()))?;
-                validate_name(&name, "tag")?;
+                policy::require_name(&name, "tag")?;
                 ensure_tag_name_available(&self.doc, tag_id, &name)?;
                 NormalizedTransition::new(
                     SemanticEvent::TagRestored,
@@ -1315,7 +1313,7 @@ impl GraphCore {
                     present: true,
                 }];
                 for field in decode_bag(&self.tag_bag(tag_id, record::DEFAULTS)?).0 {
-                    if bag_contains_key(&entity_bag, &field.key) {
+                    if field::contains(&entity_bag, &field.key) {
                         continue;
                     }
                     operations.push(PrimitiveOp::DeclareProperty {
@@ -1378,9 +1376,10 @@ impl GraphCore {
             }
             Command::SetProperties { owner, changes } => {
                 self.validate_property_owner(owner)?;
-                if changes.is_empty() || changes.len() > MAX_PROPERTY_CHANGES {
+                if changes.is_empty() || changes.len() > policy::MAX_PROPERTY_CHANGES {
                     return Err(CoreError::InvalidHierarchy(format!(
-                        "property patch must contain between 1 and {MAX_PROPERTY_CHANGES} changes"
+                        "property patch must contain between 1 and {} changes",
+                        policy::MAX_PROPERTY_CHANGES
                     )));
                 }
                 let mut keys = BTreeSet::new();
@@ -1462,7 +1461,7 @@ impl GraphCore {
                     )));
                 }
                 let current = super::graph_settings_snapshot(&self.doc)?.default_queries;
-                if current.len() >= MAX_DEFAULT_QUERIES {
+                if current.len() >= policy::MAX_DEFAULT_QUERIES {
                     return Err(CoreError::InvalidHierarchy(
                         "graph already has the maximum number of default queries".to_owned(),
                     ));
@@ -1732,7 +1731,7 @@ impl GraphCore {
         markdown: &str,
     ) -> Result<PrimitiveOp, CoreError> {
         self.require_live_outline_owner(owner)?;
-        validate_text(markdown, MAX_BLOCK_TEXT_BYTES)?;
+        policy::check_text(markdown, policy::MAX_BLOCK_TEXT_BYTES)?;
         if let Some(parent) = parent {
             self.require_block(owner, parent)?;
         }
@@ -1906,7 +1905,7 @@ impl GraphCore {
                     InlineAtom::PageReference(_) => inline::PAGE_REFERENCE_ATOM.len_utf8(),
                 })
                 .sum::<usize>();
-            if stored_bytes > MAX_BLOCK_TEXT_BYTES {
+            if stored_bytes > policy::MAX_BLOCK_TEXT_BYTES {
                 return Err(CoreError::TextTooLong);
             }
             PlannedBlockContent::Inline(atoms)
@@ -2017,7 +2016,7 @@ impl GraphCore {
         insert: &str,
     ) -> Result<PrimitiveOp, CoreError> {
         self.require_block(owner, block_id)?;
-        validate_text(insert, MAX_BLOCK_TEXT_BYTES)?;
+        policy::check_text(insert, policy::MAX_BLOCK_TEXT_BYTES)?;
         Ok(PrimitiveOp::SpliceText {
             target: self.checked_text_target(
                 owner,
@@ -2080,7 +2079,7 @@ impl GraphCore {
                 }
             }
         }
-        if bytes > MAX_BLOCK_TEXT_BYTES {
+        if bytes > policy::MAX_BLOCK_TEXT_BYTES {
             Err(CoreError::TextTooLong)
         } else {
             Ok((atoms, bytes))
@@ -2150,8 +2149,8 @@ impl GraphCore {
                         root.ensure_mergeable_map(node::TAG_REFS)?;
                         record.map().ensure_mergeable_map(record::DEFAULTS)?;
                         let properties = root.ensure_mergeable_map(node::PROPERTIES)?;
-                        if !bag_contains_key(&properties, &key(builtin::PAGE_KIND)) {
-                            set_single(
+                        if !field::contains(&properties, &key(builtin::PAGE_KIND)) {
+                            field::set_single(
                                 &properties,
                                 &key(builtin::PAGE_KIND),
                                 &PropertyValue::String(builtin::PAGE_KIND_REGULAR.into()),
@@ -2175,13 +2174,13 @@ impl GraphCore {
                         LifecycleEntity::Tag(tag_id) => self.tag_bag(tag_id, node::PROPERTIES)?,
                     };
                     if *deleted {
-                        set_single(
+                        field::set_single(
                             &properties,
                             &key(builtin::DELETED_AT),
                             &PropertyValue::String(now.to_owned()),
                         )?;
                     } else {
-                        remove_property_field(&properties, &key(builtin::DELETED_AT))?;
+                        field::remove(&properties, &key(builtin::DELETED_AT))?;
                     }
                     outcome.changed = true;
                 }
@@ -2221,7 +2220,7 @@ impl GraphCore {
                     value_type,
                     cardinality,
                 } => {
-                    ensure_property_field(
+                    field::ensure(
                         &self.property_owner_bag(owner)?,
                         key,
                         *value_type,
@@ -2230,23 +2229,23 @@ impl GraphCore {
                     outcome.changed = true;
                 }
                 PrimitiveOp::AssignProperty { owner, key, value } => {
-                    set_single(&self.property_owner_bag(owner)?, key, value)?;
+                    field::set_single(&self.property_owner_bag(owner)?, key, value)?;
                     outcome.changed = true;
                 }
                 PrimitiveOp::ClearPropertyValues { owner, key } => {
-                    clear_property_values(&self.property_owner_bag(owner)?, key)?;
+                    field::clear_values(&self.property_owner_bag(owner)?, key)?;
                     outcome.changed = true;
                 }
                 PrimitiveOp::RemoveProperty { owner, key } => {
-                    remove_property_field(&self.property_owner_bag(owner)?, key)?;
+                    field::remove(&self.property_owner_bag(owner)?, key)?;
                     outcome.changed = true;
                 }
                 PrimitiveOp::AddPropertyValue { owner, key, value } => {
-                    set_repeated(&self.property_owner_bag(owner)?, key, value)?;
+                    field::add_member(&self.property_owner_bag(owner)?, key, value)?;
                     outcome.changed = true;
                 }
                 PrimitiveOp::RemovePropertyValue { owner, key, value } => {
-                    remove_repeated_value(&self.property_owner_bag(owner)?, key, value)?;
+                    field::remove_member(&self.property_owner_bag(owner)?, key, value)?;
                     outcome.changed = true;
                 }
                 PrimitiveOp::SpliceText { target, insert } => {
@@ -2642,7 +2641,7 @@ impl GraphCore {
     }
 
     fn write_planned_property(bag: &loro::LoroMap, field: &PropertyField) -> Result<(), CoreError> {
-        ensure_property_field(bag, &field.key, field.value_type, field.cardinality)?;
+        field::ensure(bag, &field.key, field.value_type, field.cardinality)?;
         for value in &field.values {
             match value {
                 PropertyValue::Document(document) => {
@@ -2656,8 +2655,8 @@ impl GraphCore {
                     .into());
                 }
                 _ => match field.cardinality {
-                    Cardinality::Single => set_single(bag, &field.key, value)?,
-                    Cardinality::Set => set_repeated(bag, &field.key, value)?,
+                    Cardinality::Single => field::set_single(bag, &field.key, value)?,
+                    Cardinality::Set => field::add_member(bag, &field.key, value)?,
                 },
             }
         }
@@ -2786,11 +2785,6 @@ impl GraphCore {
     }
 }
 
-fn validate_entity_name(value: &str, entity: &'static str) -> Result<(), CoreError> {
-    validate_text(value, MAX_ENTITY_NAME_BYTES)?;
-    validate_name(value, entity)
-}
-
 fn reject_document_property(key: &PropertyKey, value_type: PropertyType) -> Result<(), CoreError> {
     if value_type == PropertyType::Document {
         return Err(PropertyError::DocumentCommandRequired(key.to_string()).into());
@@ -2839,16 +2833,17 @@ fn checked_text_range(
         .len()
         .saturating_sub(deleted_bytes)
         .saturating_add(inserted_bytes);
-    if final_bytes > MAX_BLOCK_TEXT_BYTES {
+    if final_bytes > policy::MAX_BLOCK_TEXT_BYTES {
         return Err(CoreError::TextTooLong);
     }
     Ok((index, delete))
 }
 
 fn validate_content_batch(count: usize, operation: &str) -> Result<(), CoreError> {
-    if count == 0 || count > MAX_STRUCTURAL_TARGETS {
+    if count == 0 || count > policy::MAX_STRUCTURAL_TARGETS {
         Err(CoreError::InvalidHierarchy(format!(
-            "{operation} batch must contain between 1 and {MAX_STRUCTURAL_TARGETS} blocks"
+            "{operation} batch must contain between 1 and {} blocks",
+            policy::MAX_STRUCTURAL_TARGETS
         )))
     } else {
         Ok(())
@@ -3256,7 +3251,8 @@ mod tests {
                 "t1",
             );
         }
-        let initial = "a".repeat(MAX_BLOCK_TEXT_BYTES - inline::PAGE_REFERENCE_ATOM.len_utf8());
+        let initial =
+            "a".repeat(policy::MAX_BLOCK_TEXT_BYTES - inline::PAGE_REFERENCE_ATOM.len_utf8());
         let index = initial.chars().count();
         let block_id = core
             .execute(

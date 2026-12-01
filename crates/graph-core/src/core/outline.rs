@@ -1,4 +1,5 @@
-use super::{CoreError, GraphCore, MAX_BLOCK_TEXT_BYTES, MAX_STRUCTURAL_TARGETS, block_id};
+use super::{CoreError, GraphCore, block_id};
+use crate::policy::{MAX_BLOCK_TEXT_BYTES, MAX_STRUCTURAL_TARGETS};
 use domain::{BlockId, OutlineOwner};
 use loro::{LoroTree, TreeID};
 use std::collections::{BTreeMap, BTreeSet};

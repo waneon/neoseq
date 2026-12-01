@@ -6,18 +6,18 @@ use crate::schema::{
     self,
     doc::GRAPH_SETTINGS_SCHEMA_VERSION,
     entity::{self, EntityRecord},
-    keys::{builtin, field, inline, meta, node, query_doc, record, root, settings},
-    raw::{
-        as_map, as_string, as_text, as_tree, child_map, child_text, map_bool, map_i64, map_string,
-    },
+    field::{self, Payload},
+    keys::{builtin, inline, meta, node, query_doc, record, root, settings},
+    raw::{as_map, as_text, as_tree, child_map, child_text, map_bool, map_i64, map_string},
     walk,
 };
 use crate::{
     SemanticEvent,
     document::{
-        MAX_DEFAULT_QUERY_TITLE, MAX_ENTITY_NAME_BYTES, QUERY_PLAN_STATE_VERSION, StoredPlanState,
-        StoredPropertyShape, decode_query_plan_state, validate_causal_document,
+        QUERY_PLAN_STATE_VERSION, StoredPlanState, decode_query_plan_state,
+        validate_causal_document,
     },
+    policy::{self, NameIndex},
 };
 use domain::{
     BlockContentUpdate, BlockId, BlockSnapshot, Cardinality, Command, CommandEnvelope, CommandId,
@@ -31,8 +31,8 @@ use domain::{
     PropertyOwner, PropertyTarget, PropertyType, PropertyValue, QUERY_DOCUMENT_SCHEMA,
     QUERY_DOCUMENT_VERSION, QUERY_PROPERTY_KEY, QueryDefinition, QueryOwner, QueryPlan, QueryView,
     QueryViewColumn, QueryViewId, QueryViewKind, QueryViewOptions, TagId, TagSnapshot, TagSummary,
-    TextTarget, property_copy_policy, validate_property, validate_property_field,
-    validate_property_shape, validate_property_target, validate_property_write,
+    TextTarget, property_copy_policy, validate_property_field, validate_property_target,
+    validate_property_write,
 };
 use loro::{
     Container, ContainerID, ContainerTrait, ExportMode, ID, IdSpan, Index, LoroDoc,
@@ -49,18 +49,11 @@ use thiserror::Error;
 
 pub use domain::SCHEMA_VERSION;
 
-const MAX_DEFAULT_QUERIES: usize = 8;
-const MAX_BLOCK_TEXT_BYTES: usize = 1_048_576;
-const MAX_OUTLINE_FRAGMENT_BYTES: usize = 4 * MAX_BLOCK_TEXT_BYTES;
-
 /// Encoded causal baseline for a replica that has no operations yet.
 pub fn empty_version_vector() -> Vec<u8> {
     VersionVector::default().encode()
 }
 const IDEMPOTENCY_CAPACITY: usize = 1024;
-const MAX_STRUCTURAL_TARGETS: usize = 10_000;
-const MAX_PROPERTY_CHANGES: usize = 64;
-const MAX_BATCH_COMMANDS: usize = 64;
 
 #[derive(Debug)]
 enum PreparedCommandKind {
@@ -653,7 +646,6 @@ impl GraphCore {
     ) -> Result<Self, CoreError> {
         let core = Self::from_unvalidated_snapshot(graph_id, peer_id, snapshot)?;
         verify_schema(&core.doc, &core.graph_id)?;
-        validate_entity_names(&core.doc)?;
         Ok(core)
     }
 
@@ -665,7 +657,6 @@ impl GraphCore {
             return Err(CoreError::MissingDependencies);
         }
         verify_schema(&candidate, &self.graph_id)?;
-        validate_entity_names(&candidate)?;
 
         let status = self.doc.import(update)?;
         if status.pending.is_some() {
@@ -693,7 +684,6 @@ impl GraphCore {
     pub fn finish_recovery(&mut self) -> Result<(), CoreError> {
         // Validation only reads, so a failure leaves the document as staged.
         verify_schema(&self.doc, &self.graph_id)?;
-        validate_entity_names(&self.doc)?;
         schema::doc::enable_outlines(&self.doc);
         self.reset_local_history();
         Ok(())
@@ -790,7 +780,7 @@ impl GraphCore {
                     self.restore_history_backup(backup);
                     return Err(CoreError::HistoryMetadataMismatch);
                 }
-                if let Err(error) = validate_entity_names(&self.doc) {
+                if let Err(error) = policy::check_live_names(&self.doc) {
                     self.restore_history_backup(backup);
                     return Err(error);
                 }
@@ -838,7 +828,7 @@ impl GraphCore {
                     self.restore_history_backup(backup);
                     return Err(CoreError::HistoryMetadataMismatch);
                 }
-                if let Err(error) = validate_entity_names(&self.doc) {
+                if let Err(error) = policy::check_live_names(&self.doc) {
                     self.restore_history_backup(backup);
                     return Err(error);
                 }
@@ -1039,7 +1029,6 @@ impl GraphCore {
             return Err(CoreError::MissingDependencies);
         }
         verify_schema(&candidate, &self.graph_id)?;
-        validate_entity_names(&candidate)?;
         // Outlines the update created are enabled for the adopting replica.
         schema::doc::enable_outlines(&candidate);
         Ok(candidate)
@@ -1086,7 +1075,6 @@ impl GraphCore {
         doc.set_next_commit_message("clone graph into a new identity");
         doc.commit();
         verify_schema(&doc, &target_graph_id)?;
-        validate_entity_names(&doc)?;
         let frontiers = doc.oplog_frontiers();
         Ok(doc.export(ExportMode::shallow_snapshot(&frontiers))?)
     }
@@ -1217,11 +1205,7 @@ impl GraphCore {
         );
         text_conflicts.extend(diagnostics.text_conflicts);
         let conflicts = projection_conflicts(
-            pages
-                .values()
-                .filter(|page| !is_journal_page(&page.properties))
-                .map(|page| (&page.id, page.title.as_str())),
-            tags.iter().map(|tag| (&tag.id, tag.name.as_str())),
+            &NameIndex::build(&self.doc),
             overflow_ids,
             text_conflicts,
             diagnostics.query_conflicts,
@@ -1440,9 +1424,10 @@ impl GraphCore {
     fn prepare(&self, command: &Command) -> Result<PreparedCommand, CoreError> {
         match command {
             Command::Batch { commands } => {
-                if commands.is_empty() || commands.len() > MAX_BATCH_COMMANDS {
+                if commands.is_empty() || commands.len() > policy::MAX_BATCH_COMMANDS {
                     return Err(CoreError::InvalidBatch(format!(
-                        "expected between 1 and {MAX_BATCH_COMMANDS} commands"
+                        "expected between 1 and {} commands",
+                        policy::MAX_BATCH_COMMANDS
                     )));
                 }
                 let plan = self.prepare_batch(commands)?;
@@ -1650,7 +1635,7 @@ impl GraphCore {
     }
 
     fn touch_page(&self, page_id: &PageId, now: &str) -> Result<(), CoreError> {
-        set_single(
+        field::set_single(
             &self.page_properties(page_id)?,
             &key(builtin::UPDATED_AT),
             &PropertyValue::String(now.to_owned()),
@@ -1663,7 +1648,7 @@ impl GraphCore {
         block_id: &BlockId,
         now: &str,
     ) -> Result<(), CoreError> {
-        set_single(
+        field::set_single(
             &self.block_bag(owner, block_id)?,
             &key(builtin::UPDATED_AT),
             &PropertyValue::String(now.to_owned()),
@@ -1671,7 +1656,7 @@ impl GraphCore {
     }
 
     fn touch_tag(&self, tag_id: &TagId, now: &str) -> Result<(), CoreError> {
-        set_single(
+        field::set_single(
             &self.tag_bag(tag_id, node::PROPERTIES)?,
             &key(builtin::UPDATED_AT),
             &PropertyValue::String(now.to_owned()),
@@ -1708,13 +1693,13 @@ impl GraphCore {
         let outline = page.ensure_mergeable_tree(record::OUTLINE)?;
         outline.enable_fractional_index(0);
         page.insert(record::NAME, title.unwrap_or_default())?;
-        set_single(
+        field::set_single(
             &properties,
             &key(builtin::PAGE_KIND),
             &PropertyValue::String(kind.to_owned()),
         )?;
         if let Some(date) = date {
-            set_single(
+            field::set_single(
                 &properties,
                 &key(builtin::JOURNAL_DATE),
                 &PropertyValue::Date(date),
@@ -1774,14 +1759,14 @@ impl GraphCore {
             ));
         }
         validate_outline_items(&fragment.items, "paste")?;
-        if fragment.tags.len() > MAX_STRUCTURAL_TARGETS
-            || fragment.pages.len() > MAX_STRUCTURAL_TARGETS
+        if fragment.tags.len() > policy::MAX_STRUCTURAL_TARGETS
+            || fragment.pages.len() > policy::MAX_STRUCTURAL_TARGETS
         {
             return Err(CoreError::InvalidHierarchy(
                 "outline paste exceeds the reference limit".to_owned(),
             ));
         }
-        if serde_json::to_vec(fragment)?.len() > MAX_OUTLINE_FRAGMENT_BYTES {
+        if serde_json::to_vec(fragment)?.len() > policy::MAX_OUTLINE_FRAGMENT_BYTES {
             return Err(CoreError::InvalidHierarchy(
                 "outline fragment exceeds the payload limit".to_owned(),
             ));
@@ -1794,8 +1779,8 @@ impl GraphCore {
                     "outline fragment contains a duplicate tag reference".to_owned(),
                 ));
             }
-            validate_text(&tag.name, MAX_ENTITY_NAME_BYTES)?;
-            validate_name(&tag.name, "tag")?;
+            policy::check_text(&tag.name, policy::MAX_ENTITY_NAME_BYTES)?;
+            policy::require_name(&tag.name, "tag")?;
         }
         let mut page_ids = BTreeSet::new();
         for page in &fragment.pages {
@@ -1805,8 +1790,8 @@ impl GraphCore {
                 ));
             }
             if page.journal_date.is_none() {
-                validate_text(&page.title, MAX_ENTITY_NAME_BYTES)?;
-                validate_name(&page.title, "page")?;
+                policy::check_text(&page.title, policy::MAX_ENTITY_NAME_BYTES)?;
+                policy::require_name(&page.title, "page")?;
             }
         }
 
@@ -1826,7 +1811,7 @@ impl GraphCore {
                 referenced_pages.insert(reference.page_id.clone());
             }
             total_fields = total_fields.saturating_add(item.properties.len());
-            if total_fields > MAX_STRUCTURAL_TARGETS {
+            if total_fields > policy::MAX_STRUCTURAL_TARGETS {
                 return Err(CoreError::InvalidHierarchy(
                     "outline paste exceeds the property limit".to_owned(),
                 ));
@@ -1896,10 +1881,7 @@ impl GraphCore {
         let same_graph = fragment.source_graph_id == self.graph_id;
         let mut tags = BTreeMap::new();
         let mut new_tags = Vec::new();
-        let mut tag_names = live_tag_names(&self.doc)
-            .into_iter()
-            .map(|(id, name)| (canonical_entity_name(&name), id))
-            .collect::<BTreeMap<_, _>>();
+        let mut names = NameIndex::build(&self.doc);
         let mut reserved_tag_ids = entity::records(&self.doc)
             .iter()
             .map(EntityRecord::tag_id)
@@ -1907,8 +1889,8 @@ impl GraphCore {
         for reference in &fragment.tags {
             let target = if same_graph && self.require_live_tag(&reference.id).is_ok() {
                 reference.id.clone()
-            } else if let Some(existing) = tag_names.get(&canonical_entity_name(&reference.name)) {
-                existing.clone()
+            } else if let Some(existing) = names.resolve(&reference.name, Some(EntityKind::Tag)) {
+                TagId::new(existing.as_str()).expect("valid entity ID")
             } else {
                 let id = fresh_fragment_tag_id(
                     &self.graph_id,
@@ -1918,7 +1900,11 @@ impl GraphCore {
                 )?;
                 ensure_tag_name_available(&self.doc, &id, &reference.name)?;
                 reserved_tag_ids.insert(id.clone());
-                tag_names.insert(canonical_entity_name(&reference.name), id.clone());
+                names.reserve(
+                    PageId::new(id.as_str()).expect("valid entity ID"),
+                    EntityKind::Tag,
+                    &reference.name,
+                );
                 new_tags.push((id.clone(), reference.name.clone()));
                 id
             };
@@ -1927,19 +1913,11 @@ impl GraphCore {
 
         let mut pages = BTreeMap::new();
         let mut new_pages = Vec::new();
-        let mut page_names = live_page_names(&self.doc)
-            .into_iter()
-            .map(|(id, name)| (canonical_entity_name(&name), id))
-            .collect::<BTreeMap<_, _>>();
         let mut reserved_page_ids = entity::records(&self.doc)
             .iter()
             .map(EntityRecord::page_id)
             .collect::<BTreeSet<_>>();
-        for (id, name) in &new_tags {
-            page_names.insert(
-                canonical_entity_name(name),
-                PageId::new(id.as_str()).expect("valid entity ID"),
-            );
+        for (id, _) in &new_tags {
             reserved_page_ids.insert(PageId::new(id.as_str()).expect("valid entity ID"));
         }
         for reference in &fragment.pages {
@@ -1952,8 +1930,7 @@ impl GraphCore {
                     reserved_page_ids.insert(id.clone());
                 }
                 id
-            } else if let Some(existing) = page_names.get(&canonical_entity_name(&reference.title))
-            {
+            } else if let Some(existing) = names.resolve(&reference.title, None) {
                 existing.clone()
             } else {
                 let id = fresh_fragment_page_id(
@@ -1963,7 +1940,7 @@ impl GraphCore {
                     &reserved_page_ids,
                 )?;
                 reserved_page_ids.insert(id.clone());
-                page_names.insert(canonical_entity_name(&reference.title), id.clone());
+                names.reserve(id.clone(), EntityKind::Page, &reference.title);
                 new_pages.push((id.clone(), reference.clone()));
                 id
             };
@@ -2067,10 +2044,7 @@ impl GraphCore {
 
     fn require_live_page(&self, page_id: &PageId) -> Result<EntityRecord, CoreError> {
         let page = self.require_page(page_id)?;
-        if bag_contains_key(
-            &record_node(&page)?.ensure_mergeable_map(node::PROPERTIES)?,
-            &key(builtin::DELETED_AT),
-        ) {
+        if policy::is_deleted(&record_node(&page)?.ensure_mergeable_map(node::PROPERTIES)?) {
             return Err(CoreError::PageDeleted(page_id.clone()));
         }
         Ok(page)
@@ -2118,10 +2092,7 @@ impl GraphCore {
 
     fn require_live_tag(&self, tag_id: &TagId) -> Result<EntityRecord, CoreError> {
         let tag = self.require_tag(tag_id)?;
-        if bag_contains_key(
-            &record_node(&tag)?.ensure_mergeable_map(node::PROPERTIES)?,
-            &key(builtin::DELETED_AT),
-        ) {
+        if policy::is_deleted(&record_node(&tag)?.ensure_mergeable_map(node::PROPERTIES)?) {
             return Err(CoreError::TagDeleted(tag_id.clone()));
         }
         if tag.kind() != EntityKind::Tag {
@@ -2210,7 +2181,10 @@ impl GraphCore {
             _ => {
                 let property = property_owner_from_query_owner(owner)
                     .expect("non-graph query owner has a property owner");
-                require_query_document(&self.property_owner_bag(&property)?)
+                field::require_document(
+                    &self.property_owner_bag(&property)?,
+                    &key(QUERY_PROPERTY_KEY),
+                )
             }
         }
     }
@@ -2241,10 +2215,10 @@ impl GraphCore {
         let property = property_owner_from_query_owner(owner)
             .expect("non-graph query owner has a property owner");
         let bag = self.property_owner_bag(&property)?;
-        if !bag_contains_key(&bag, &key(QUERY_PROPERTY_KEY)) {
+        if !field::contains(&bag, &key(QUERY_PROPERTY_KEY)) {
             return Ok(None);
         }
-        let document = require_query_document(&bag)?;
+        let document = field::require_document(&bag, &key(QUERY_PROPERTY_KEY))?;
         decode_query_document(&document)
             .map(Some)
             .map_err(CoreError::InvalidHierarchy)
@@ -2318,7 +2292,7 @@ fn rewrite_graph_scoped_query_iris(
         .collect::<Result<Vec<_>, CoreError>>()?;
 
     for owned in property_bags {
-        let Some(document) = query_document_from_bag(&owned.bag) else {
+        let Some(document) = field::document_in(&owned.bag, QUERY_PROPERTY_KEY) else {
             continue;
         };
         rewrite_query_document_iris(&document, &replacements)?;
@@ -2382,26 +2356,12 @@ struct StoredQueryDocument {
     document: LoroMap,
 }
 
-fn query_document_from_bag(bag: &LoroMap) -> Option<LoroMap> {
-    let query_key = key(QUERY_PROPERTY_KEY);
-    bag.get(query_key.as_str())
-        .and_then(as_map)
-        .filter(|field| {
-            stored_property_shape(field, &query_key).is_ok_and(|shape| {
-                shape.value_type == PropertyType::Document
-                    && shape.cardinality == Cardinality::Single
-            })
-        })
-        .and_then(|field| field.get(field::DOCUMENT))
-        .and_then(as_map)
-}
-
 fn push_query_document(
     documents: &mut Vec<StoredQueryDocument>,
     bag: &LoroMap,
     owner: Option<QueryOwner>,
 ) {
-    if let Some(document) = query_document_from_bag(bag) {
+    if let Some(document) = field::document_in(bag, QUERY_PROPERTY_KEY) {
         documents.push(StoredQueryDocument { owner, document });
     }
 }
@@ -2443,7 +2403,7 @@ fn validate_outline_items<T: InsertableOutlineItem>(
             "outline {operation} requires at least one item"
         )));
     }
-    if items.len() > MAX_STRUCTURAL_TARGETS {
+    if items.len() > policy::MAX_STRUCTURAL_TARGETS {
         return Err(CoreError::InvalidHierarchy(format!(
             "outline {operation} exceeds the block target limit"
         )));
@@ -2462,9 +2422,9 @@ fn validate_outline_items<T: InsertableOutlineItem>(
                 "outline {operation} skips a depth"
             )));
         }
-        validate_text(item.markdown(), MAX_BLOCK_TEXT_BYTES)?;
+        policy::check_text(item.markdown(), policy::MAX_BLOCK_TEXT_BYTES)?;
         total_text = total_text.saturating_add(item.markdown().len());
-        if total_text > MAX_BLOCK_TEXT_BYTES {
+        if total_text > policy::MAX_BLOCK_TEXT_BYTES {
             return Err(CoreError::InvalidHierarchy(format!(
                 "outline {operation} exceeds the text limit"
             )));
@@ -2474,56 +2434,12 @@ fn validate_outline_items<T: InsertableOutlineItem>(
     Ok(())
 }
 
-fn validate_text(value: &str, max: usize) -> Result<(), CoreError> {
-    if value.len() > max {
-        Err(CoreError::TextTooLong)
-    } else if value.contains(inline::PAGE_REFERENCE_ATOM) {
-        Err(CoreError::InvalidHierarchy(
-            "text contains the reserved page-reference atom".to_owned(),
-        ))
-    } else {
-        Ok(())
-    }
-}
-
 fn validate_default_query_title(value: &str) -> Result<(), CoreError> {
-    if value.chars().count() > MAX_DEFAULT_QUERY_TITLE {
+    if value.chars().count() > policy::MAX_DEFAULT_QUERY_TITLE {
         Err(CoreError::TextTooLong)
     } else {
         Ok(())
     }
-}
-
-fn canonical_entity_name(value: &str) -> String {
-    value
-        .split_whitespace()
-        .map(str::to_lowercase)
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn validate_name(value: &str, entity: &'static str) -> Result<(), CoreError> {
-    if canonical_entity_name(value).is_empty() {
-        Err(CoreError::EmptyName { entity })
-    } else {
-        Ok(())
-    }
-}
-
-fn live_page_names(doc: &LoroDoc) -> Vec<(PageId, String)> {
-    page_directory(doc, &mut Vec::new())
-        .into_iter()
-        .filter(|entry| !entry.deleted && entry.journal_date.is_none())
-        .map(|entry| (entry.id, entry.title))
-        .collect()
-}
-
-fn live_tag_names(doc: &LoroDoc) -> Vec<(TagId, String)> {
-    let mut quarantined = Vec::new();
-    tag_summaries(doc, &mut quarantined)
-        .into_iter()
-        .map(|tag| (tag.id, tag.name))
-        .collect()
 }
 
 /// Whether a tag reference names a live entity. Projection asks per
@@ -2531,7 +2447,7 @@ fn live_tag_names(doc: &LoroDoc) -> Vec<(TagId, String)> {
 fn tag_is_live(doc: &LoroDoc, tag_id: &TagId) -> bool {
     entity::get(doc, tag_id.as_str())
         .and_then(|record| record.properties())
-        .is_some_and(|properties| !bag_contains_key(&properties, &key(builtin::DELETED_AT)))
+        .is_some_and(|properties| !policy::is_deleted(&properties))
 }
 
 /// The directory title of one referenced page, read from that page alone.
@@ -2546,48 +2462,23 @@ fn ensure_page_name_available(
     page_id: &PageId,
     name: &str,
 ) -> Result<(), CoreError> {
-    let canonical = canonical_entity_name(name);
-    if let Some((existing, _)) = live_page_names(doc)
-        .into_iter()
-        .find(|(id, title)| id != page_id && canonical_entity_name(title) == canonical)
-    {
+    if let Some(existing) = NameIndex::build(doc).holder_other_than(page_id.as_str(), name) {
         return Err(CoreError::PageNameConflict {
             name: name.to_owned(),
-            existing,
+            existing: existing.clone(),
         });
     }
     Ok(())
 }
 
 fn ensure_tag_name_available(doc: &LoroDoc, tag_id: &TagId, name: &str) -> Result<(), CoreError> {
-    ensure_page_name_available(
-        doc,
-        &PageId::new(tag_id.as_str()).expect("valid entity ID"),
-        name,
-    )
-    .map_err(|error| match error {
-        CoreError::PageNameConflict { name, existing } => CoreError::TagNameConflict {
-            name,
+    if let Some(existing) = NameIndex::build(doc).holder_other_than(tag_id.as_str(), name) {
+        return Err(CoreError::TagNameConflict {
+            name: name.to_owned(),
             existing: TagId::new(existing.as_str()).expect("valid entity ID"),
-        },
-        error => error,
-    })
-}
-
-pub(crate) fn validate_entity_names(doc: &LoroDoc) -> Result<(), CoreError> {
-    for (_, name) in live_page_names(doc) {
-        validate_name(&name, "page")?;
-    }
-    for (_, name) in live_tag_names(doc) {
-        validate_name(&name, "tag")?;
+        });
     }
     Ok(())
-}
-
-fn is_journal_page(properties: &PropertyBag) -> bool {
-    properties.get(builtin::PAGE_KIND).is_some_and(|entry| {
-        entry.values == [PropertyValue::String(builtin::PAGE_KIND_JOURNAL.to_owned())]
-    })
 }
 
 fn page_title_limit_conflicts<'a>(
@@ -2595,13 +2486,13 @@ fn page_title_limit_conflicts<'a>(
 ) -> Vec<GraphConflict> {
     pages
         .into_iter()
-        .filter(|(_, title)| title.len() > MAX_ENTITY_NAME_BYTES)
+        .filter(|(_, title)| title.len() > policy::MAX_ENTITY_NAME_BYTES)
         .map(|(page_id, title)| GraphConflict::TextLimitExceeded {
             target: TextTarget::PageTitle {
                 page_id: page_id.clone(),
             },
             actual_bytes: title.len(),
-            limit: MAX_ENTITY_NAME_BYTES,
+            limit: policy::MAX_ENTITY_NAME_BYTES,
         })
         .collect()
 }
@@ -2609,39 +2500,13 @@ fn page_title_limit_conflicts<'a>(
 /// Combines conflicts after entity-name projection. Each input is already in
 /// canonical order, so the public conflict order is independent of map
 /// iteration order.
-fn projection_conflicts<'page, 'tag>(
-    pages: impl IntoIterator<Item = (&'page PageId, &'page str)>,
-    tags: impl IntoIterator<Item = (&'tag TagId, &'tag str)>,
+fn projection_conflicts(
+    names: &NameIndex,
     overflow_ids: Vec<DefaultQueryId>,
     text_conflicts: Vec<GraphConflict>,
     query_conflicts: Vec<GraphConflict>,
 ) -> Vec<GraphConflict> {
-    let mut names = BTreeMap::<String, Vec<PageId>>::new();
-    for (id, name) in pages {
-        names
-            .entry(canonical_entity_name(name))
-            .or_default()
-            .push(id.clone());
-    }
-    for (id, name) in tags {
-        names
-            .entry(canonical_entity_name(name))
-            .or_default()
-            .push(PageId::new(id.as_str()).expect("valid entity ID"));
-    }
-    let mut conflicts = names
-        .into_iter()
-        .filter_map(|(canonical_name, mut entity_ids)| {
-            if entity_ids.len() < 2 {
-                return None;
-            }
-            entity_ids.sort();
-            Some(GraphConflict::DuplicateEntityName {
-                canonical_name,
-                entity_ids,
-            })
-        })
-        .collect::<Vec<_>>();
+    let mut conflicts = names.duplicates();
     if !overflow_ids.is_empty() {
         conflicts.push(GraphConflict::DefaultQueryOverflow { overflow_ids });
     }
@@ -2705,11 +2570,6 @@ fn require_block_in(outline: &LoroTree, block_id: &BlockId) -> Result<TreeID, Co
     Ok(tree)
 }
 
-fn property_member_slot(value: &PropertyValue) -> Result<String, CoreError> {
-    let encoded = serde_json::to_vec(value)?;
-    Ok(hex::encode(Sha256::digest(encoded)))
-}
-
 fn initialize_node(node: &LoroMap, content: &str) -> Result<(), CoreError> {
     let text = node.ensure_mergeable_text(node::CONTENT)?;
     if text.len_unicode() == 0 && !content.is_empty() {
@@ -2747,7 +2607,7 @@ fn fresh_fragment_tag_id(
     occupied: &BTreeSet<TagId>,
 ) -> Result<TagId, CoreError> {
     let base = fragment_entity_id("t-copy", target_graph, source_graph, source_id.as_str());
-    for suffix in 0..=MAX_STRUCTURAL_TARGETS {
+    for suffix in 0..=policy::MAX_STRUCTURAL_TARGETS {
         let value = if suffix == 0 {
             base.clone()
         } else {
@@ -2771,7 +2631,7 @@ fn fresh_fragment_page_id(
     occupied: &BTreeSet<PageId>,
 ) -> Result<PageId, CoreError> {
     let base = fragment_entity_id("p-copy", target_graph, source_graph, source_id.as_str());
-    for suffix in 0..=MAX_STRUCTURAL_TARGETS {
+    for suffix in 0..=policy::MAX_STRUCTURAL_TARGETS {
         let value = if suffix == 0 {
             base.clone()
         } else {
@@ -2829,10 +2689,8 @@ fn write_query_document_snapshot(
     snapshot: &PropertyDocument,
 ) -> Result<(), CoreError> {
     let query_key = key(QUERY_PROPERTY_KEY);
-    let field =
-        ensure_property_field(bag, &query_key, PropertyType::Document, Cardinality::Single)?;
-    let document = required_property_payload_map(&field, field::DOCUMENT, &query_key)?;
-    write_query_document_map(&document, snapshot)
+    field::ensure(bag, &query_key, PropertyType::Document, Cardinality::Single)?;
+    write_query_document_map(&field::require_document(bag, &query_key)?, snapshot)
 }
 
 fn write_query_document_map(
@@ -2858,8 +2716,8 @@ fn write_query_document_map(
 
 fn initialize_lifecycle(properties: &LoroMap, now: &str) -> Result<(), CoreError> {
     let value = PropertyValue::String(now.to_owned());
-    set_single(properties, &key(builtin::CREATED_AT), &value)?;
-    set_single(properties, &key(builtin::UPDATED_AT), &value)
+    field::set_single(properties, &key(builtin::CREATED_AT), &value)?;
+    field::set_single(properties, &key(builtin::UPDATED_AT), &value)
 }
 
 fn replace_text(text: &LoroText, content: &str) -> Result<(), CoreError> {
@@ -2872,89 +2730,11 @@ fn replace_text(text: &LoroText, content: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
-fn encode_value(value: &PropertyValue) -> Result<String, CoreError> {
-    Ok(serde_json::to_string(value)?)
-}
-
-fn ensure_property_field(
-    map: &LoroMap,
-    key: &PropertyKey,
-    value_type: PropertyType,
-    cardinality: Cardinality,
-) -> Result<LoroMap, CoreError> {
-    validate_property_shape(key, value_type, cardinality)?;
-    if value_type == PropertyType::Document && cardinality == Cardinality::Set {
-        return Err(CoreError::Property(PropertyError::WrongCardinality {
-            key: key.to_string(),
-            expected: Cardinality::Single,
-            actual: Cardinality::Set,
-        }));
-    }
-    if let Some(value) = map.get(key.as_str()) {
-        let field = as_map(value).ok_or_else(|| {
-            CoreError::InvalidHierarchy(format!("property field {key} is not a map"))
-        })?;
-        let existing = stored_property_shape(&field, key)?;
-        validate_property_shape(key, existing.value_type, existing.cardinality)?;
-        if existing.value_type != value_type {
-            return Err(CoreError::Property(PropertyError::WrongType {
-                key: key.to_string(),
-                expected: existing.value_type,
-                actual: value_type,
-            }));
-        }
-        if existing.cardinality != cardinality {
-            return Err(CoreError::Property(PropertyError::WrongCardinality {
-                key: key.to_string(),
-                expected: existing.cardinality,
-                actual: cardinality,
-            }));
-        }
-        validate_property_payload_shape(&field, key, existing)?;
-        return Ok(field);
-    }
-
-    // A regular child has a fresh op-derived identity. Removing the outer map
-    // reference therefore makes every edit inside the old generation inert,
-    // while recreating cannot surface its preserved payload.
-    let field = map.insert_container(key.as_str(), LoroMap::new())?;
-    let shape = StoredPropertyShape {
-        value_type,
-        cardinality,
-    };
-    field.insert(field::SHAPE, serde_json::to_string(&shape)?)?;
-    match (value_type, cardinality) {
-        (PropertyType::Document, Cardinality::Single) => {
-            let _ = field.ensure_mergeable_map(field::DOCUMENT)?;
-        }
-        (PropertyType::Document, Cardinality::Set) => unreachable!(),
-        (_, Cardinality::Set) => {
-            let _ = field.ensure_mergeable_map(field::SET)?;
-        }
-        (_, Cardinality::Single) => {}
-    }
-    Ok(field)
-}
-
-fn set_single(map: &LoroMap, key: &PropertyKey, value: &PropertyValue) -> Result<(), CoreError> {
-    let field = ensure_property_field(map, key, value.property_type(), Cardinality::Single)?;
-    field.insert(field::SINGLE, encode_value(value)?)?;
-    Ok(())
-}
-
-fn set_repeated(map: &LoroMap, key: &PropertyKey, value: &PropertyValue) -> Result<(), CoreError> {
-    let field = ensure_property_field(map, key, value.property_type(), Cardinality::Set)?;
-    required_property_payload_map(&field, field::SET, key)?
-        .insert(&property_member_slot(value)?, encode_value(value)?)?;
-    Ok(())
-}
-
 fn ensure_query_document(map: &LoroMap) -> Result<LoroMap, CoreError> {
     let query_key = key(QUERY_PROPERTY_KEY);
-    let created = !bag_contains_key(map, &query_key);
-    let field =
-        ensure_property_field(map, &query_key, PropertyType::Document, Cardinality::Single)?;
-    let document = required_property_payload_map(&field, field::DOCUMENT, &query_key)?;
+    let created = !field::contains(map, &query_key);
+    field::ensure(map, &query_key, PropertyType::Document, Cardinality::Single)?;
+    let document = field::require_document(map, &query_key)?;
     if created {
         document.insert(query_doc::SCHEMA, QUERY_DOCUMENT_SCHEMA)?;
         document.insert(query_doc::VERSION, i64::from(QUERY_DOCUMENT_VERSION))?;
@@ -2980,62 +2760,6 @@ fn write_query_plan_state(definition: &LoroMap, plan: Option<&QueryPlan>) -> Res
         plan: plan.clone(),
     });
     definition.insert(query_doc::PLAN_STATE, serde_json::to_string(&state)?)?;
-    Ok(())
-}
-
-fn require_query_document(map: &LoroMap) -> Result<LoroMap, CoreError> {
-    let query_key = key(QUERY_PROPERTY_KEY);
-    let Some(field) = child_map(map, query_key.as_str()) else {
-        return Err(PropertyError::InvalidDocument("query document is missing".to_owned()).into());
-    };
-    let shape = stored_property_shape(&field, &query_key)?;
-    if shape.value_type != PropertyType::Document || shape.cardinality != Cardinality::Single {
-        return Err(
-            PropertyError::InvalidDocument("query property shape is invalid".to_owned()).into(),
-        );
-    }
-    required_property_payload_map(&field, field::DOCUMENT, &query_key)
-}
-
-fn stored_property_shape(
-    field: &LoroMap,
-    key: &PropertyKey,
-) -> Result<StoredPropertyShape, CoreError> {
-    let encoded = field.get(field::SHAPE).and_then(as_string).ok_or_else(|| {
-        CoreError::InvalidHierarchy(format!("property field {key} has no valid shape"))
-    })?;
-    Ok(serde_json::from_str(&encoded)?)
-}
-
-fn required_property_payload_map(
-    field: &LoroMap,
-    slot: &str,
-    key: &PropertyKey,
-) -> Result<LoroMap, CoreError> {
-    child_map(field, slot).ok_or_else(|| {
-        CoreError::InvalidHierarchy(format!("property field {key} has no valid {slot} payload"))
-    })
-}
-
-fn validate_property_payload_shape(
-    field: &LoroMap,
-    key: &PropertyKey,
-    shape: StoredPropertyShape,
-) -> Result<(), CoreError> {
-    match (shape.value_type, shape.cardinality) {
-        (PropertyType::Document, Cardinality::Single) => {
-            required_property_payload_map(field, field::DOCUMENT, key)?;
-        }
-        (PropertyType::Document, Cardinality::Set) => {
-            return Err(CoreError::InvalidHierarchy(format!(
-                "property field {key} has invalid document cardinality"
-            )));
-        }
-        (_, Cardinality::Set) => {
-            required_property_payload_map(field, field::SET, key)?;
-        }
-        (_, Cardinality::Single) => {}
-    }
     Ok(())
 }
 
@@ -3394,7 +3118,7 @@ fn stored_default_queries(doc: &LoroDoc) -> Result<Vec<StoredDefaultQuery>, Core
             }
             let title = map_string(&entry, settings::ENTRY_TITLE)
                 .ok_or_else(|| format!("default query {raw_id} title is missing"))?;
-            if title.chars().count() > MAX_DEFAULT_QUERY_TITLE {
+            if title.chars().count() > policy::MAX_DEFAULT_QUERY_TITLE {
                 return Err(format!("default query {raw_id} title is too long"));
             }
             let position = map_i64(&entry, settings::ENTRY_POSITION)
@@ -3479,7 +3203,7 @@ fn project_graph_settings(doc: &LoroDoc) -> Result<ProjectedGraphSettings, CoreE
             },
             &query_projection,
         );
-        if index < MAX_DEFAULT_QUERIES {
+        if index < policy::MAX_DEFAULT_QUERIES {
             visible.push(DefaultQuerySnapshot {
                 id: stored.id,
                 title: stored.title,
@@ -3505,57 +3229,6 @@ fn graph_settings_snapshot(doc: &LoroDoc) -> Result<GraphSettings, CoreError> {
 
 fn validate_current_graph_settings(doc: &LoroDoc) -> Result<(), CoreError> {
     project_graph_settings(doc).map(|_| ())
-}
-
-fn bag_contains_key(map: &LoroMap, key: &PropertyKey) -> bool {
-    map.get(key.as_str()).is_some()
-}
-
-fn clear_property_values(map: &LoroMap, key: &PropertyKey) -> Result<(), CoreError> {
-    let Some(field) = child_map(map, key.as_str()) else {
-        return Ok(());
-    };
-    let shape = stored_property_shape(&field, key)?;
-    match (shape.value_type, shape.cardinality) {
-        (PropertyType::Document, _) => {
-            return Err(PropertyError::DocumentCommandRequired(key.to_string()).into());
-        }
-        (_, Cardinality::Single) => {
-            field.delete(field::SINGLE)?;
-        }
-        (_, Cardinality::Set) => {
-            let values = required_property_payload_map(&field, field::SET, key)?;
-            for member in values.keys() {
-                values.delete(&member)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn remove_property_field(map: &LoroMap, key: &PropertyKey) -> Result<(), CoreError> {
-    // Deleting only the selected generation is the remove-wins boundary. Any
-    // concurrent operation against that generation remains causally valid but
-    // unreachable; a later declaration inserts a fresh regular child.
-    map.delete(key.as_str())?;
-    Ok(())
-}
-
-fn remove_repeated_value(
-    map: &LoroMap,
-    key: &PropertyKey,
-    value: &PropertyValue,
-) -> Result<(), CoreError> {
-    let Some(field) = child_map(map, key.as_str()) else {
-        return Ok(());
-    };
-    let shape = stored_property_shape(&field, key)?;
-    if shape.value_type != value.property_type() || shape.cardinality != Cardinality::Set {
-        return Ok(());
-    }
-    required_property_payload_map(&field, field::SET, key)?
-        .delete(&property_member_slot(value)?)?;
-    Ok(())
 }
 
 fn decode_bag(map: &LoroMap) -> (PropertyBag, Vec<String>) {
@@ -3604,151 +3277,60 @@ fn decode_bag_with_owner(
     let mut fields = BTreeMap::<PropertyKey, PropertyField>::new();
     let mut issues = Vec::new();
     map.for_each(|slot, value| {
-        let Ok(key) = PropertyKey::new(slot) else {
-            issues.push(format!("property-slot:{slot}:invalid-key"));
-            return;
-        };
-        let Some(stored) = as_map(value) else {
-            issues.push(format!("property-slot:{slot}:not-field-map"));
-            return;
-        };
-        let Ok(shape) = stored_property_shape(&stored, &key) else {
-            issues.push(format!("property-slot:{slot}:invalid-shape"));
-            return;
-        };
-        if validate_property_shape(&key, shape.value_type, shape.cardinality).is_err() {
-            issues.push(format!("property-slot:{slot}:contract-violation"));
-            return;
-        }
-        let payload_key = match (shape.value_type, shape.cardinality) {
-            (PropertyType::Document, Cardinality::Single) => field::DOCUMENT,
-            (PropertyType::Document, Cardinality::Set) => {
-                issues.push(format!("property-slot:{slot}:invalid-document-cardinality"));
+        let stored = match field::decode(slot, value) {
+            Ok(stored) => stored,
+            Err(issue) => {
+                issues.push(format!("property-slot:{slot}:{}", issue.code()));
                 return;
             }
-            (_, Cardinality::Single) => field::SINGLE,
-            (_, Cardinality::Set) => field::SET,
         };
-        if stored
-            .keys()
-            .any(|name| name.as_ref() != field::SHAPE && name.as_ref() != payload_key)
-        {
-            issues.push(format!("property-slot:{slot}:invalid-payload-slot"));
-            return;
-        }
-        let mut field = PropertyField {
+        let key = stored.key.clone();
+        let mut projected = PropertyField {
             key: key.clone(),
-            value_type: shape.value_type,
-            cardinality: shape.cardinality,
-            values: Vec::new(),
+            value_type: stored.shape.value_type,
+            cardinality: stored.shape.cardinality,
+            values: stored.values(),
         };
-        match (shape.value_type, shape.cardinality) {
-            (PropertyType::Document, Cardinality::Single) => {
-                let Some(document) = child_map(&stored, field::DOCUMENT) else {
-                    issues.push(format!("property-slot:{slot}:not-document-map"));
-                    return;
-                };
-                let schema = map_string(&document, query_doc::SCHEMA);
-                let version = map_i64(&document, query_doc::VERSION)
-                    .and_then(|value| u32::try_from(value).ok());
-                match (schema, version) {
-                    (Some(schema), Some(version))
-                        if schema != QUERY_DOCUMENT_SCHEMA || version != QUERY_DOCUMENT_VERSION =>
-                    {
-                        field.values =
-                            vec![PropertyValue::UnsupportedDocument(PropertyDocumentHeader {
-                                schema,
-                                version,
-                            })];
-                    }
-                    (Some(_), Some(_)) => {
-                        let Ok(projection) = project_query_document(&document) else {
-                            issues.push(format!("property-slot:{slot}:invalid-document"));
-                            fields.insert(key, field);
-                            return;
-                        };
-                        if let Some(owner) = owner.and_then(query_owner_from_property_owner) {
-                            append_query_projection_conflicts(query_conflicts, owner, &projection);
-                        }
-                        field.values = vec![PropertyValue::Document(projection.document)];
-                    }
-                    _ => {
-                        issues.push(format!("property-slot:{slot}:invalid-document-header"));
-                        fields.insert(key, field);
-                        return;
-                    }
-                }
-            }
-            (PropertyType::Document, Cardinality::Set) => unreachable!(),
-            (_, Cardinality::Single) => {
-                let Some(value) = stored.get(field::SINGLE) else {
-                    fields.insert(key, field);
-                    return;
-                };
-                let Some(encoded) = as_string(value) else {
-                    issues.push(format!("property-slot:{slot}:not-atomic-string"));
-                    return;
-                };
-                let Ok(value) = serde_json::from_str::<PropertyValue>(&encoded) else {
-                    issues.push(format!("property-slot:{slot}:invalid-value"));
-                    return;
-                };
-                if value.property_type() != shape.value_type
-                    || validate_property(&key, &value, Cardinality::Single).is_err()
+        if let Payload::Document(document) = &stored.payload {
+            let schema = map_string(document, query_doc::SCHEMA);
+            let version =
+                map_i64(document, query_doc::VERSION).and_then(|value| u32::try_from(value).ok());
+            match (schema, version) {
+                (Some(schema), Some(version))
+                    if schema != QUERY_DOCUMENT_SCHEMA || version != QUERY_DOCUMENT_VERSION =>
                 {
-                    issues.push(format!("property-slot:{slot}:contract-violation"));
-                    return;
+                    projected.values =
+                        vec![PropertyValue::UnsupportedDocument(PropertyDocumentHeader {
+                            schema,
+                            version,
+                        })];
                 }
-                field.values.push(value);
-            }
-            (_, Cardinality::Set) => {
-                let Some(values) = child_map(&stored, field::SET) else {
-                    issues.push(format!("property-slot:{slot}:not-set-map"));
-                    return;
-                };
-                let mut valid = true;
-                values.for_each(|member, value| {
-                    let Some(encoded) = as_string(value) else {
-                        issues.push(format!(
-                            "property-slot:{slot}:member:{member}:not-atomic-string"
-                        ));
-                        valid = false;
+                (Some(_), Some(_)) => {
+                    let Ok(projection) = project_query_document(document) else {
+                        issues.push(format!("property-slot:{slot}:invalid-document"));
+                        fields.insert(key, projected);
                         return;
                     };
-                    let Ok(value) = serde_json::from_str::<PropertyValue>(&encoded) else {
-                        issues.push(format!(
-                            "property-slot:{slot}:member:{member}:invalid-value"
-                        ));
-                        valid = false;
-                        return;
-                    };
-                    let member_matches =
-                        property_member_slot(&value).is_ok_and(|expected| expected == member);
-                    if value.property_type() != shape.value_type
-                        || validate_property(&key, &value, Cardinality::Set).is_err()
-                        || !member_matches
-                    {
-                        issues.push(format!(
-                            "property-slot:{slot}:member:{member}:contract-violation"
-                        ));
-                        valid = false;
-                        return;
+                    if let Some(owner) = owner.and_then(query_owner_from_property_owner) {
+                        append_query_projection_conflicts(query_conflicts, owner, &projection);
                     }
-                    field.values.push(value);
-                });
-                if !valid {
+                    projected.values = vec![PropertyValue::Document(projection.document)];
+                }
+                _ => {
+                    issues.push(format!("property-slot:{slot}:invalid-document-header"));
+                    fields.insert(key, projected);
                     return;
                 }
             }
         }
-        if validate_property_field(&field).is_err() {
+        if validate_property_field(&projected).is_err() {
             issues.push(format!("property-slot:{slot}:contract-violation"));
             return;
         }
-        field
+        projected
             .values
             .sort_by_key(|value| serde_json::to_string(value).unwrap_or_default());
-        fields.insert(key, field);
+        fields.insert(key, projected);
     });
     issues.sort();
     let fields = PropertyBag::try_from_fields(fields.into_values())
@@ -3771,7 +3353,7 @@ fn project_page_header(
     if page.kind() == EntityKind::Tag {
         let deleted = page
             .properties()
-            .is_some_and(|bag| bag_contains_key(&bag, &key(builtin::DELETED_AT)));
+            .is_some_and(|bag| policy::is_deleted(&bag));
         return Some(ProjectedPageHeader {
             directory: PageDirectoryEntry {
                 id: page_id.clone(),
@@ -3802,7 +3384,9 @@ fn project_page_header(
             false
         }
     });
-    let deleted = properties.contains_key(builtin::DELETED_AT);
+    let deleted = root.as_ref().is_some_and(|node| {
+        child_map(node, node::PROPERTIES).is_some_and(|bag| policy::is_deleted(&bag))
+    });
     let journal_date = properties
         .get(builtin::JOURNAL_DATE)
         .and_then(|field| field.values.first())
@@ -3850,27 +3434,6 @@ fn page_metadata(
         project_page_header(page, doc, &mut diagnostics).and_then(|header| header.snapshot);
     quarantined.append(&mut diagnostics.quarantined);
     snapshot
-}
-
-fn page_directory(doc: &LoroDoc, quarantined: &mut Vec<String>) -> Vec<PageDirectoryEntry> {
-    let mut diagnostics = ProjectionDiagnostics::default();
-    let mut entries = BTreeMap::new();
-    for (raw_id, entry) in entity::entries(doc) {
-        let record = match entry {
-            Ok(record) => record,
-            Err(issue) => {
-                diagnostics
-                    .quarantined
-                    .push(format!("page:{raw_id}:{}", issue.code()));
-                continue;
-            }
-        };
-        if let Some(header) = project_page_header(&record, doc, &mut diagnostics) {
-            entries.insert(record.page_id(), header.directory);
-        }
-    }
-    quarantined.append(&mut diagnostics.quarantined);
-    entries.into_values().collect()
 }
 
 fn materialize_block_content(
@@ -4045,7 +3608,7 @@ fn project_tag_summary(
     let (mut properties, mut issues) =
         project_node_bag(tag.node().as_ref(), Some(&property_owner), diagnostics);
     diagnostics.quarantined.append(&mut issues);
-    if properties.contains_key(builtin::DELETED_AT) {
+    if tag.properties().is_some_and(|bag| policy::is_deleted(&bag)) {
         return None;
     }
     properties
@@ -4147,13 +3710,13 @@ impl Blocks {
 
 fn block_text_limit(text: &LoroText, owner: &OutlineOwner, id: &BlockId) -> Option<GraphConflict> {
     let actual_bytes = text.len_utf8();
-    (actual_bytes > MAX_BLOCK_TEXT_BYTES).then(|| GraphConflict::TextLimitExceeded {
+    (actual_bytes > policy::MAX_BLOCK_TEXT_BYTES).then(|| GraphConflict::TextLimitExceeded {
         target: TextTarget::BlockContent {
             owner: owner.clone(),
             block_id: id.clone(),
         },
         actual_bytes,
-        limit: MAX_BLOCK_TEXT_BYTES,
+        limit: policy::MAX_BLOCK_TEXT_BYTES,
     })
 }
 

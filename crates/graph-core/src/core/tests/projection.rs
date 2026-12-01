@@ -296,7 +296,7 @@ fn model_page_restore_and_invalid_projection_quarantine() {
     let corrupt_bag = core
         .block_bag(&OutlineOwner::Page { id: page() }, &child)
         .unwrap();
-    let corrupt_field = ensure_property_field(
+    let corrupt_field = field::ensure(
         &corrupt_bag,
         &key("builtin.page-kind"),
         PropertyType::String,
@@ -305,8 +305,8 @@ fn model_page_restore_and_invalid_projection_quarantine() {
     .unwrap();
     corrupt_field
         .insert(
-            field::SINGLE,
-            encode_value(&PropertyValue::Page(page())).unwrap(),
+            crate::schema::keys::field::SINGLE,
+            serde_json::to_string(&PropertyValue::Page(page())).unwrap(),
         )
         .unwrap();
     core.doc.commit();

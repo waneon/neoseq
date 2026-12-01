@@ -1,5 +1,6 @@
 //! Behavioral tests of `GraphCore`, one file per topic.
 
+mod admission;
 mod batch;
 mod content;
 mod entities;

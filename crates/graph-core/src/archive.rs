@@ -3,10 +3,10 @@
 
 use crate::{
     CoreError, GraphCore, SCHEMA_VERSION,
-    document::StoredPropertyShape,
     schema::{
         self,
-        keys::{field, meta, node, record, root},
+        field::{self, StoredShape},
+        keys::{field as slot, meta, node, record, root},
     },
 };
 use domain::{Cardinality, GraphId, PropertyField, PropertyType, validate_property_field};
@@ -115,17 +115,14 @@ fn migrate_bag(bag: &LoroMap) -> Result<(), CoreError> {
             return Err(invalid("schema 6 property marker is invalid"));
         }
         validate_property_field(&marker)?;
-        let field = bag.insert_container(key, LoroMap::new())?;
-        field.insert(
-            field::SHAPE,
-            serde_json::to_string(&StoredPropertyShape {
+        let field = field::create(
+            bag,
+            &marker.key,
+            StoredShape {
                 value_type: marker.value_type,
                 cardinality: marker.cardinality,
-            })?,
+            },
         )?;
-        if marker.cardinality == Cardinality::Set {
-            field.ensure_mergeable_map(field::SET)?;
-        }
         fields.insert(key, (marker, field));
     }
     for (slot, value) in &slots {
@@ -150,13 +147,13 @@ fn migrate_bag(bag: &LoroMap) -> Result<(), CoreError> {
             ("s", value_type, Cardinality::Single, ValueOrContainer::Value(value))
                 if value_type != PropertyType::Document =>
             {
-                field.insert(field::SINGLE, value.clone())?;
+                field.insert(slot::SINGLE, value.clone())?;
             }
             ("r", value_type, Cardinality::Set, ValueOrContainer::Value(value))
                 if value_type != PropertyType::Document =>
             {
                 field
-                    .ensure_mergeable_map(field::SET)?
+                    .ensure_mergeable_map(slot::SET)?
                     .insert(member.expect("set member parsed above"), value.clone())?;
             }
             (
@@ -165,7 +162,7 @@ fn migrate_bag(bag: &LoroMap) -> Result<(), CoreError> {
                 Cardinality::Single,
                 ValueOrContainer::Container(Container::Map(document)),
             ) => {
-                copy_document(document, &field.ensure_mergeable_map(field::DOCUMENT)?, 0)?;
+                copy_document(document, &field.ensure_mergeable_map(slot::DOCUMENT)?, 0)?;
             }
             _ => {
                 return Err(invalid(
