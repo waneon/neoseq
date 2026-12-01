@@ -1,6 +1,5 @@
 // The starred documents in the rail, in the order the reader gave them.
 
-import { useState } from "react";
 import { NavLink } from "react-router";
 import { FileTextIcon } from "lucide-react";
 import type { GraphSession } from "../../core-port/session";
@@ -11,6 +10,8 @@ import {
   moveFavourite,
   type Favourite,
 } from "../../entities/favourites";
+import { nudgeBefore, seamBefore, type SeamSide } from "../../entities/ordering";
+import { acceptMove, beginMove, pointerSide, useReorderDrag } from "../../ui/drag-reorder";
 import { TagMark } from "../tags/TagIdentity";
 import { graphPath } from "../graphs/routing";
 import type { Notifier } from "../notify/context";
@@ -53,18 +54,22 @@ export function FavouriteRail({
   message: MessageFunction;
 }) {
   /** The row in the reader's hand, and the gap it would drop into. */
-  const [drag, setDrag] = useState<{
-    carried: string;
-    seam: { key: string; side: "before" | "after" } | null;
-  } | null>(null);
+  const drag = useReorderDrag<string, { key: string; side: SeamSide }>();
+  const keys = starred.map(favouriteKey);
 
-  const release = () => setDrag(null);
-
-  const place = (moved: Favourite, before: Favourite | null) => {
+  /** Moves a row in front of `before`, read against the list as it is now. */
+  const place = (movedKey: string, before: string | null | undefined) => {
+    // A row starred elsewhere while the pointer travelled can take the seam's
+    // row out from under it; a drop with nowhere to land is no drop.
+    const moved = starred.find((entry) => favouriteKey(entry) === movedKey);
+    if (!moved || before === undefined) return;
+    const landing =
+      before === null ? null : starred.find((entry) => favouriteKey(entry) === before);
+    if (landing === undefined) return;
     // A row dropped back where it already was is not an edit. Dropping the
     // filter here rather than at every call site is also what keeps a respace
     // from rewriting the positions it would not have changed.
-    const writes = moveFavourite(starred, moved, before).filter(
+    const writes = moveFavourite(starred, moved, landing).filter(
       (write) => write.order !== write.entry.order,
     );
     if (writes.length === 0) return;
@@ -86,31 +91,10 @@ export function FavouriteRail({
       );
   };
 
-  const drop = () => {
-    if (!drag?.seam) {
-      release();
-      return;
-    }
-    const { carried, seam } = drag;
-    const moved = starred.find((entry) => favouriteKey(entry) === carried);
-    const at = starred.findIndex((entry) => favouriteKey(entry) === seam.key);
-    // A row starred elsewhere while the pointer travelled can take the seam's
-    // row out from under it; a drop with nowhere to land is no drop.
-    if (moved && at >= 0) {
-      const before = seam.side === "before" ? starred[at] : starred[at + 1];
-      place(moved, before ?? null);
-    }
-    release();
-  };
-
-  /** The keyboard's half of the drag: one step, in the direction it was pressed. */
-  const nudge = (entry: Favourite, delta: -1 | 1) => {
-    const from = starred.findIndex((item) => favouriteKey(item) === favouriteKey(entry));
-    const to = from + delta;
-    if (from < 0 || to < 0 || to >= starred.length) return;
-    const before = delta < 0 ? starred[to] : starred[to + 1];
-    place(entry, before ?? null);
-  };
+  const drop = () =>
+    drag.drop((carried, seam) => {
+      if (keys.includes(seam.key)) place(carried, seamBefore(keys, seam.key, seam.side));
+    });
 
   return (
     <div className="shell-nav" data-testid="favourite-list">
@@ -127,34 +111,23 @@ export function FavouriteRail({
             }
             title={entry.name}
             data-testid="favourite-item"
-            data-dragging={drag?.carried === key || undefined}
-            data-seam={drag?.seam?.key === key ? drag.seam.side : undefined}
+            data-dragging={drag.carried === key || undefined}
+            data-seam={drag.seam?.key === key ? drag.seam.side : undefined}
             draggable={!readonly}
             aria-keyshortcuts={readonly ? undefined : "Alt+ArrowUp Alt+ArrowDown"}
             onDragStart={(event) => {
               if (readonly) return;
-              // A payload is what makes the drag real to the browser; the row
-              // being moved is held in React state, where a drop can read it.
-              event.dataTransfer.setData("text/plain", entry.name);
-              event.dataTransfer.effectAllowed = "move";
-              setDrag({ carried: key, seam: null });
+              beginMove(event, entry.name);
+              drag.start(key);
             }}
-            onDragEnd={release}
+            onDragEnd={drag.end}
             onDragOver={(event) => {
-              if (drag === null || drag.carried === key) return;
-              event.preventDefault();
-              event.dataTransfer.dropEffect = "move";
-              const box = event.currentTarget.getBoundingClientRect();
-              setDrag({
-                ...drag,
-                seam: {
-                  key,
-                  side: event.clientY < box.top + box.height / 2 ? "before" : "after",
-                },
-              });
+              if (drag.carried === null || drag.carried === key) return;
+              acceptMove(event);
+              drag.aim({ key, side: pointerSide(event) });
             }}
             onDrop={(event) => {
-              if (drag === null) return;
+              if (drag.carried === null) return;
               event.preventDefault();
               drop();
             }}
@@ -162,7 +135,7 @@ export function FavouriteRail({
               if (readonly || !event.altKey) return;
               if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
               event.preventDefault();
-              nudge(entry, event.key === "ArrowUp" ? -1 : 1);
+              place(key, nudgeBefore(keys, key, event.key === "ArrowUp" ? -1 : 1));
             }}
           >
             {/* A tag keeps its own mark here, in its own colour, so the list

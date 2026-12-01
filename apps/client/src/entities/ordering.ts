@@ -112,3 +112,66 @@ export function runWrites(runs: readonly (readonly Placed[])[], movedIndex: numb
 export function respace(items: readonly Placed[]): Placement[] {
   return items.map((item, index) => ({ id: item.id, order: index * ORDER_STEP }));
 }
+
+// Where a carried item lands.
+//
+// Every reorderable list here (the favourites rail, tags inside a group, the
+// groups themselves) asks the same two questions of a gesture, whether it is a
+// drag or a keyboard nudge: which item does the moved one now sit in front of,
+// and what does the list look like once it does. Drops and nudges both answer
+// with `before`, the key of the item the moved one lands in front of, or `null`
+// for the end of the list.
+
+/** Which half of the item under the pointer a drop would land in. */
+export type SeamSide = "before" | "after";
+
+/**
+ * The item a drop lands in front of, given the item under the pointer and the
+ * half of it the pointer is in. Its lower half is the gap above the next item.
+ */
+export function seamBefore(keys: readonly string[], over: string, side: SeamSide): string | null {
+  if (side === "before") return over;
+  const index = keys.indexOf(over);
+  return index < 0 ? null : (keys[index + 1] ?? null);
+}
+
+/**
+ * The keyboard's half of a drag: one step in the direction pressed, given as the
+ * item it lands in front of. `undefined` when the list has no room that way.
+ */
+export function nudgeBefore(
+  keys: readonly string[],
+  moved: string,
+  delta: -1 | 1,
+): string | null | undefined {
+  const from = keys.indexOf(moved);
+  const to = from + delta;
+  if (from < 0 || to < 0 || to >= keys.length) return undefined;
+  return delta < 0 ? keys[to] : (keys[to + 1] ?? null);
+}
+
+/**
+ * `items` with `moved` lifted out and put down in front of `before`, or last
+ * when `before` is `null` or no longer in the list. `null` when that leaves
+ * every item where it was, so a drop back into its own gap is not an edit.
+ *
+ * Landing in front of itself is standing still, which is what a drop just under
+ * the item above is. Lifting it out first would leave `before` naming an item the
+ * remainder no longer holds, and "stay put" would become "go last".
+ */
+export function liftBefore<T>(
+  items: readonly T[],
+  moved: T,
+  before: string | null,
+  keyOf: (item: T) => string,
+): T[] | null {
+  const key = keyOf(moved);
+  if (before === key) return null;
+  const rest = items.filter((item) => keyOf(item) !== key);
+  const found = before === null ? -1 : rest.findIndex((item) => keyOf(item) === before);
+  const index = found < 0 ? rest.length : found;
+  const next = [...rest.slice(0, index), moved, ...rest.slice(index)];
+  const unchanged =
+    next.length === items.length && next.every((item, at) => keyOf(item) === keyOf(items[at]));
+  return unchanged ? null : next;
+}

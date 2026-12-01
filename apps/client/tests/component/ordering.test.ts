@@ -1,7 +1,16 @@
 // The one number a reader's own order is kept as, and the two lists that keep it.
 
 import { describe, expect, it } from "vitest";
-import { ORDER_STEP, moveWrites, nextOrder, place, respace } from "../../src/entities/ordering";
+import {
+  ORDER_STEP,
+  liftBefore,
+  moveWrites,
+  nextOrder,
+  nudgeBefore,
+  place,
+  respace,
+  seamBefore,
+} from "../../src/entities/ordering";
 import {
   FAVOURITE_KEY,
   FAVOURITE_ORDER_KEY,
@@ -106,6 +115,36 @@ describe("fractional positions", () => {
         { id: "b", order: null },
       ]),
     ).toBe(5 + ORDER_STEP);
+  });
+});
+
+describe("where a carried item lands", () => {
+  const keys = ["a", "b", "c"];
+  const id = (item: string) => item;
+
+  it("reads a seam as the item the drop lands in front of", () => {
+    expect(seamBefore(keys, "b", "before")).toBe("b");
+    expect(seamBefore(keys, "b", "after")).toBe("c");
+    expect(seamBefore(keys, "c", "after")).toBeNull();
+  });
+
+  it("nudges one step and refuses to leave the list", () => {
+    expect(nudgeBefore(keys, "b", -1)).toBe("a");
+    expect(nudgeBefore(keys, "b", 1)).toBeNull();
+    expect(nudgeBefore(keys, "a", 1)).toBe("c");
+    expect(nudgeBefore(keys, "a", -1)).toBeUndefined();
+    expect(nudgeBefore(keys, "c", 1)).toBeUndefined();
+  });
+
+  it("moves the item and stands still when it lands in its own gap", () => {
+    expect(liftBefore(keys, "c", "a", id)).toEqual(["c", "a", "b"]);
+    expect(liftBefore(keys, "a", null, id)).toEqual(["b", "c", "a"]);
+    // In front of itself, or in front of the item that already follows it.
+    expect(liftBefore(keys, "a", "a", id)).toBeNull();
+    expect(liftBefore(keys, "a", "b", id)).toBeNull();
+    expect(liftBefore(keys, "c", null, id)).toBeNull();
+    // An item from elsewhere always lands.
+    expect(liftBefore(keys, "d", null, id)).toEqual(["a", "b", "c", "d"]);
   });
 });
 

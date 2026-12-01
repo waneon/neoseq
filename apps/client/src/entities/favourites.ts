@@ -24,7 +24,7 @@
 
 import type { GraphSnapshot, PageSnapshot, TagSnapshot } from "../core-port/snapshot";
 import { booleanValue, isDeleted, numberValue, pageKind, pageTitle } from "../core-port/snapshot";
-import { moveWrites, place, type Placed } from "./ordering";
+import { liftBefore, moveWrites, place, type Placed } from "./ordering";
 
 export const FAVOURITE_KEY = "builtin.favorite";
 export const FAVOURITE_ORDER_KEY = "builtin.favorite-order";
@@ -97,15 +97,8 @@ export function moveFavourite(
   before: Favourite | null,
 ): FavouritePlacement[] {
   const key = favouriteKey(moved);
-  // Landing before itself is standing still — which is what a drop just under
-  // the row above is. Without this the row is lifted out first, `before` is then
-  // a row the remainder no longer holds, and "stay put" becomes "go last".
-  if (before !== null && favouriteKey(before) === key) return [];
-  const rest = ordered.filter((entry) => favouriteKey(entry) !== key);
-  const found =
-    before === null ? -1 : rest.findIndex((entry) => favouriteKey(entry) === favouriteKey(before));
-  const index = found < 0 ? rest.length : found;
-  const next = [...rest.slice(0, index), moved, ...rest.slice(index)];
+  const next = liftBefore(ordered, moved, before && favouriteKey(before), favouriteKey);
+  if (next === null) return [];
   const placed: Placed[] = next.map((entry) => ({ id: favouriteKey(entry), order: entry.order }));
   const byKey = new Map(next.map((entry) => [favouriteKey(entry), entry]));
   return moveWrites(placed, key).flatMap((write) => {
