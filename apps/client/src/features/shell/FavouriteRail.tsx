@@ -3,7 +3,7 @@
 import { NavLink } from "react-router";
 import { FileTextIcon } from "lucide-react";
 import type { GraphSession } from "../../core-port/session";
-import type { Command as CoreCommand } from "../../core-port/commands";
+import { oneCommand, type Command as CoreCommand } from "../../core-port/commands";
 import {
   FAVOURITE_ORDER_KEY,
   favouriteKey,
@@ -85,7 +85,7 @@ export function FavouriteRail({
       value: { type: "number", value: write.order },
     }));
     void session
-      .execute(commands.length === 1 ? commands[0] : { type: "batch", commands })
+      .execute(oneCommand(commands))
       .catch((cause: unknown) =>
         notify.failure(message("failure.moveFavourite", { name: moved.name }), cause),
       );

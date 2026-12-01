@@ -22,6 +22,7 @@
 // end instead of shuffling what is already in place — and unstarring leaves the
 // number behind, so starring the same page again puts it back where it was.
 
+import type { Command, PropertyOwnerRef } from "../core-port/commands";
 import type { GraphSnapshot, PageSnapshot, TagSnapshot } from "../core-port/snapshot";
 import { booleanValue, isDeleted, numberValue, pageKind, pageTitle } from "../core-port/snapshot";
 import { liftBefore, moveWrites, place, type Placed } from "./ordering";
@@ -31,6 +32,13 @@ export const FAVOURITE_ORDER_KEY = "builtin.favorite-order";
 
 export function isFavourite(entity: PageSnapshot | TagSnapshot): boolean {
   return booleanValue(entity.properties, FAVOURITE_KEY);
+}
+
+/** The command that stars `owner`, or takes its star away. */
+export function favouriteCommand(owner: PropertyOwnerRef, starred: boolean): Command {
+  return starred
+    ? { type: "set_property", owner, key: FAVOURITE_KEY, value: { type: "checkbox", value: true } }
+    : { type: "remove_property", owner, key: FAVOURITE_KEY };
 }
 
 export function favouriteOrder(entity: PageSnapshot | TagSnapshot): number | null {

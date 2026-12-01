@@ -1,7 +1,7 @@
 import { StarIcon } from "lucide-react";
 import type { PropertyOwner } from "../../generated/domain";
 import type { PageSnapshot, TagSnapshot } from "../../core-port/snapshot";
-import { FAVOURITE_KEY, isFavourite } from "../../entities/favourites";
+import { favouriteCommand, isFavourite } from "../../entities/favourites";
 import { useI18n } from "../../i18n";
 import { Button } from "@/ui/shadcn/button";
 import { useNotify } from "../notify/context";
@@ -32,16 +32,7 @@ export function FavouriteToggle({
       data-testid="favourite-toggle"
       onClick={() => {
         void session
-          .execute(
-            starred
-              ? { type: "remove_property", owner, key: FAVOURITE_KEY }
-              : {
-                  type: "set_property",
-                  owner,
-                  key: FAVOURITE_KEY,
-                  value: { type: "checkbox", value: true },
-                },
-          )
+          .execute(favouriteCommand(owner, !starred))
           .catch((error: unknown) => notify.failure(message("failure.favourite"), error));
       }}
     >
