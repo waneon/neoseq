@@ -11,7 +11,7 @@
 // them too, and the palette lives in the shell.
 
 import { createContext, useContext } from "react";
-import type { SettingsSection } from "../settings/SettingsDialog";
+import type { SettingsSection } from "../settings/settings-sections";
 
 export interface PageActions {
   info(): void;

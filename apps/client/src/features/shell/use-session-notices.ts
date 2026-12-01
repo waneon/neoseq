@@ -4,7 +4,7 @@ import type { RecoveryDto } from "../../generated/core-port";
 import { useEffect, useRef } from "react";
 import { type ReadonlyReason } from "../../core-port/session";
 import { useNotify } from "../notify/context";
-import { type SettingsSection } from "../settings/SettingsDialog";
+import { type SettingsSection } from "../settings/settings-sections";
 import { useI18n } from "../../i18n";
 import { READONLY_COPY } from "./readonly-copy";
 

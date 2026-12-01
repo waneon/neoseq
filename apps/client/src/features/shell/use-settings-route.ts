@@ -6,7 +6,7 @@ import {
   isSettingsSection,
   type SettingsSection,
   SETTINGS_PARAM,
-} from "../settings/SettingsDialog";
+} from "../settings/settings-sections";
 
 export function useSettingsRoute(onOpen: () => void) {
   const [searchParams, setSearchParams] = useSearchParams();

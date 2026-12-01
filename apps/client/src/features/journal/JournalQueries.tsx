@@ -24,7 +24,7 @@ import { Settings2Icon } from "lucide-react";
 import { DropdownMenuItem } from "@/ui/shadcn/dropdown-menu";
 import { defaultQueryDocument, defaultQueryKey } from "../../entities/default-queries";
 import { QueryPanel } from "../query/QueryPanel";
-import { SETTINGS_PARAM } from "../settings/SettingsDialog";
+import { SETTINGS_PARAM } from "../settings/settings-sections";
 import { useSessionSelector } from "../shell/session-context";
 import { useI18n } from "../../i18n";
 

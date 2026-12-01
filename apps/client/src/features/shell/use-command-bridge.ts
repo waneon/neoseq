@@ -7,7 +7,7 @@ import {
   type CommandBridge,
   type PageActions,
 } from "../commands/context";
-import { type SettingsSection } from "../settings/SettingsDialog";
+import { type SettingsSection } from "../settings/settings-sections";
 import { useLatest } from "../../lib/react";
 
 export function useCommandBridge({

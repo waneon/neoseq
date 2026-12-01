@@ -2,11 +2,11 @@ import { useState } from "react";
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { SettingsDialog } from "../../src/features/settings/SettingsDialog";
 import {
-  SettingsDialog,
   isSettingsSection,
   type SettingsSection,
-} from "../../src/features/settings/SettingsDialog";
+} from "../../src/features/settings/settings-sections";
 import { GRAPH_ID, mountAt } from "./harness";
 
 function SettingsNavigation({
