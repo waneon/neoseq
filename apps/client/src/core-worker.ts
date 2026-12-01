@@ -90,11 +90,44 @@ interface WorkerResponse {
   error?: CorePortError;
 }
 
+interface PendingRequest {
+  resolve(value: unknown): void;
+  reject(error: unknown): void;
+}
+
+/**
+ * The main thread's end of the graph Worker. Every request is answered once:
+ * by the Worker's reply, by the Worker failing, or by `terminate`, so nothing
+ * that waits on the Worker can wait forever.
+ */
 export class CoreWorker implements CorePort {
   private nextId = 1;
+  private readonly pending = new Map<number, PendingRequest>();
   private readonly worker = new Worker(new URL("./graph-worker.ts", import.meta.url), {
     type: "module",
   });
+
+  constructor() {
+    this.worker.addEventListener("message", (event: MessageEvent<WorkerResponse>) => {
+      const request = this.pending.get(event.data.id);
+      if (!request) return;
+      this.pending.delete(event.data.id);
+      if (event.data.ok) request.resolve(event.data.value);
+      else
+        request.reject(
+          new CorePortFailure(
+            event.data.error ?? {
+              code: "internal",
+              message: "worker request failed",
+              retryable: false,
+            },
+          ),
+        );
+    });
+    this.worker.addEventListener("error", (event: ErrorEvent) => {
+      this.rejectAll(new Error(event.message || "worker failed to initialize"));
+    });
+  }
 
   openGraph(request: OpenGraphRequest): Promise<OpenGraphResponse> {
     return this.request("open_graph", request);
@@ -245,6 +278,15 @@ export class CoreWorker implements CorePort {
 
   terminate(): void {
     this.worker.terminate();
+    this.rejectAll(
+      new CorePortFailure({ code: "graph_not_open", message: "graph is closed", retryable: false }),
+    );
+  }
+
+  private rejectAll(error: unknown): void {
+    const requests = [...this.pending.values()];
+    this.pending.clear();
+    for (const request of requests) request.reject(error);
   }
 
   protected request<T>(
@@ -253,34 +295,8 @@ export class CoreWorker implements CorePort {
     transfer: Transferable[] = [],
   ): Promise<T> {
     const id = this.nextId++;
-    return new Promise((resolve, reject) => {
-      const workerError = (event: ErrorEvent) => {
-        cleanup();
-        const error = new Error(event.message || "worker failed to initialize");
-        reject(error);
-      };
-      const listener = (event: MessageEvent<WorkerResponse>) => {
-        if (event.data.id !== id) return;
-        cleanup();
-        if (!event.data.ok) {
-          const error = new CorePortFailure(
-            event.data.error ?? {
-              code: "internal",
-              message: "worker request failed",
-              retryable: false,
-            },
-          );
-          reject(error);
-          return;
-        }
-        resolve(event.data.value as T);
-      };
-      const cleanup = () => {
-        this.worker.removeEventListener("message", listener);
-        this.worker.removeEventListener("error", workerError);
-      };
-      this.worker.addEventListener("message", listener);
-      this.worker.addEventListener("error", workerError);
+    return new Promise<T>((resolve, reject) => {
+      this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject });
       this.worker.postMessage({ id, operation, payload }, transfer);
     });
   }
