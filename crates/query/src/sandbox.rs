@@ -1,6 +1,6 @@
 //! The read-only sandbox: which algebra a query may contain, and its budget.
 
-use crate::vocab::{MATCHES_TEXT, NEO_CONTENT, NEO_NAME};
+use crate::vocab::{DEFAULT_PROPERTY_NS, NEO_CONTENT, NEO_NAME, PROPERTY_NS, text_function};
 use crate::{QueryError, RdfTerm};
 use oxigraph::model::Variable;
 use spargebra::Query;
@@ -51,7 +51,8 @@ pub(crate) fn validate_query(
     for call in &calls {
         if !pattern_has_text_object(pattern, &call.content) {
             return Err(QueryError::Disallowed(
-                "neo:matchesText first argument must be the object of neo:content or neo:name"
+                "a text function's first argument must be the object of neo:content, neo:name, \
+                 or a property"
                     .into(),
             ));
         }
@@ -194,12 +195,11 @@ pub(crate) fn validate_expression(
     }
     match expression {
         Expression::FunctionCall(Function::Custom(function), arguments)
-            if function.as_str() == MATCHES_TEXT =>
+            if text_function(function.as_str()).is_some() =>
         {
             let [Expression::Variable(content), needle] = arguments.as_slice() else {
                 return Err(QueryError::Disallowed(
-                    "neo:matchesText requires a content variable and a literal or bound needle"
-                        .into(),
+                    "a text function requires a text variable and a literal or bound needle".into(),
                 ));
             };
             let needle = match needle {
@@ -209,7 +209,7 @@ pub(crate) fn validate_expression(
                 }
                 _ => {
                     return Err(QueryError::Disallowed(
-                        "neo:matchesText needle must be a literal or bound literal parameter"
+                        "a text function's needle must be a literal or bound literal parameter"
                             .into(),
                     ));
                 }
@@ -289,14 +289,22 @@ pub(crate) fn resolve_text_needle(
     }
 }
 
+/// Whether `predicate` stores text a text function may read: an entity's
+/// content or name, or a property value.
+fn stores_text(predicate: &str) -> bool {
+    predicate == NEO_CONTENT
+        || predicate == NEO_NAME
+        || predicate.starts_with(PROPERTY_NS)
+        || predicate.starts_with(DEFAULT_PROPERTY_NS)
+}
+
 pub(crate) fn pattern_has_text_object(pattern: &GraphPattern, variable: &Variable) -> bool {
     match pattern {
         GraphPattern::Bgp { patterns } => patterns.iter().any(|pattern| {
             matches!(
                 (&pattern.predicate, &pattern.object),
                 (NamedNodePattern::NamedNode(predicate), TermPattern::Variable(object))
-                    if (predicate.as_str() == NEO_CONTENT || predicate.as_str() == NEO_NAME)
-                        && object == variable
+                    if stores_text(predicate.as_str()) && object == variable
             )
         }),
         GraphPattern::Path { .. } | GraphPattern::Values { .. } => false,

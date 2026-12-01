@@ -17,7 +17,7 @@ pub(crate) fn column_predicate(
         PlanColumnSource::Content if subject == PlanSubject::Tag => "name",
         PlanColumnSource::Content => "content",
         PlanColumnSource::Tags => "tag",
-        PlanColumnSource::Page => "page",
+        PlanColumnSource::Page => "owner",
         PlanColumnSource::Parent => "parent",
         PlanColumnSource::SiblingIndex => "siblingIndex",
     };

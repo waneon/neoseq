@@ -7,9 +7,9 @@ use super::grammar::{
 };
 use super::invalid_plan;
 use super::project::property_predicate;
-use super::semantics::{FieldSemantics, ListMember, field_semantics};
+use super::semantics::{Equality, FieldSemantics, ListMember, field_semantics};
 use crate::index::catalog::PropertyCatalog;
-use crate::vocab::named;
+use crate::vocab::{ENDS_WITH_TEXT, MATCHES_TEXT, STARTS_WITH_TEXT, named};
 use crate::{
     LogicalQuery, QueryError,
     logical::{GraphPattern, NamedNode, OrderExpression, TermPattern, Variable, bgp, triple},
@@ -265,7 +265,8 @@ impl<'a> PlanCompiler<'a> {
             ));
         }
 
-        if matches!(op, PlanOperator::Equals) && self.semantics(field)?.equals_by_term(value) {
+        let equality = self.semantics(field)?.equality();
+        if matches!(op, PlanOperator::Equals) && equality == Equality::Term {
             let object = self.scalar_term(value)?;
             let relation = relation(self.subject_variable.clone(), predicate, object);
             return Ok((join(base, relation), true));
@@ -278,27 +279,27 @@ impl<'a> PlanCompiler<'a> {
             bound.clone().into(),
         );
         let left: Expression = bound.into();
+        if matches!(op, PlanOperator::Equals) && equality == Equality::StoredType {
+            let forms = self.stored_forms(value)?;
+            return Ok((
+                filter(join(base, relation), Expression::In(Box::new(left), forms)),
+                true,
+            ));
+        }
         let right = self.scalar_expression(value)?;
+        // The three text operators share the analyzer on every field, so case
+        // and punctuation never matter on one field and count on another.
+        let text = |function: &str| -> Result<Expression, QueryError> {
+            Ok(Expression::FunctionCall(
+                Function::Custom(named(function)?),
+                vec![left.clone(), right.clone()],
+            ))
+        };
         let expression = match op {
             PlanOperator::Equals => Expression::Equal(Box::new(left), Box::new(right)),
-            PlanOperator::Contains if matches!(field, PlanField::Content) => {
-                Expression::FunctionCall(
-                    Function::Custom(named(crate::MATCHES_TEXT)?),
-                    vec![left, right],
-                )
-            }
-            PlanOperator::Contains => Expression::FunctionCall(
-                Function::Contains,
-                vec![lowercase_string(left), lowercase(right)],
-            ),
-            PlanOperator::StartsWith => Expression::FunctionCall(
-                Function::StrStarts,
-                vec![lowercase_string(left), lowercase(right)],
-            ),
-            PlanOperator::EndsWith => Expression::FunctionCall(
-                Function::StrEnds,
-                vec![lowercase_string(left), lowercase(right)],
-            ),
+            PlanOperator::Contains => text(MATCHES_TEXT)?,
+            PlanOperator::StartsWith => text(STARTS_WITH_TEXT)?,
+            PlanOperator::EndsWith => text(ENDS_WITH_TEXT)?,
             PlanOperator::Between => {
                 let upper = self.scalar_expression(value2.unwrap_or(value))?;
                 Expression::And(
@@ -362,17 +363,69 @@ impl<'a> PlanCompiler<'a> {
         field: &PlanField,
         member: &str,
     ) -> Result<Vec<Expression>, QueryError> {
-        self.semantics(field)?
-            .list_members()
+        let semantics = self.semantics(field)?;
+        let value = member.to_owned();
+        let value = match semantics.list_member() {
+            ListMember::Text => PlanValue::Text { value },
+            ListMember::Page => PlanValue::Page { value },
+            ListMember::Tag => PlanValue::Tag { value },
+        };
+        if semantics.equality() == Equality::StoredType {
+            return self.stored_forms(&value);
+        }
+        Ok(vec![self.scalar_expression(&value)?])
+    }
+
+    /// Every stored value an operand of "is" names on a graph-defined
+    /// property. Each stored value compares as its own type: a number by value,
+    /// a date as a date, text exactly as written, and a page by identity. So
+    /// text that reads as a number or a date also names that number or date,
+    /// and a number or date also names the text it is written as. A bare text
+    /// operand may also name a page by ID, as an `any_of` member always could.
+    fn stored_forms(&mut self, value: &PlanValue) -> Result<Vec<Expression>, QueryError> {
+        let text = |value: &str| PlanValue::Text {
+            value: value.to_owned(),
+        };
+        let forms = match value {
+            PlanValue::Text { value } => {
+                let mut forms = vec![text(value)];
+                if let Some(number) = plain_number(value) {
+                    forms.push(PlanValue::Number { value: number });
+                }
+                if LocalDate::new(value.trim()).is_ok() {
+                    forms.push(PlanValue::Date {
+                        value: value.trim().to_owned(),
+                    });
+                }
+                forms.push(PlanValue::Page {
+                    value: value.clone(),
+                });
+                forms
+            }
+            PlanValue::Number { value: number } => {
+                vec![value.clone(), text(&number.to_string())]
+            }
+            PlanValue::Date { value: date } => vec![value.clone(), text(date)],
+            PlanValue::Relative { value: relative } => match &self.operands {
+                OperandMode::Direct { today, .. } => {
+                    let date = resolve_relative_date(*relative, today)?;
+                    vec![
+                        PlanValue::Date {
+                            value: date.clone(),
+                        },
+                        text(&date),
+                    ]
+                }
+                OperandMode::Parameterized { .. } => vec![value.clone()],
+            },
+            PlanValue::Page { .. } => vec![value.clone()],
+            PlanValue::Tag { .. } | PlanValue::List { .. } => {
+                return Err(invalid_plan("operand cannot name a stored value"));
+            }
+        };
+        forms
             .iter()
-            .map(|kind| {
-                let value = member.to_owned();
-                self.scalar_expression(&match kind {
-                    ListMember::Text => PlanValue::Text { value },
-                    ListMember::Page => PlanValue::Page { value },
-                    ListMember::Tag => PlanValue::Tag { value },
-                })
-            })
+            .map(|form| self.scalar_expression(form))
             .collect()
     }
 
@@ -402,7 +455,9 @@ fn field_predicate(field: &PlanField, subject: PlanSubject) -> Result<FieldPredi
         PlanField::Content => named("content"),
         PlanField::Property { key } => property_predicate(key).map(FieldPredicate::Named),
         PlanField::Tag => named("tag"),
-        PlanField::Page => named("page"),
+        // The page or tag that owns a block, so a tag picked here finds the
+        // blocks written on it, as `ancestor` does.
+        PlanField::Page => named("owner"),
         PlanField::Ancestor => Ok(FieldPredicate::Path(PropertyPathExpression::OneOrMore(
             Box::new(PropertyPathExpression::NamedNode(named_node("parent")?)),
         ))),
@@ -453,12 +508,16 @@ fn filter(inner: GraphPattern, expression: Expression) -> GraphPattern {
     }
 }
 
-fn lowercase(expression: Expression) -> Expression {
-    Expression::FunctionCall(Function::LCase, vec![expression])
-}
-
-fn lowercase_string(expression: Expression) -> Expression {
-    lowercase(Expression::FunctionCall(Function::Str, vec![expression]))
+/// A number as a reader writes one: digits with an optional sign and decimal
+/// point, never an exponent or a word such as "inf".
+fn plain_number(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let digits = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    let plain = !(whole.is_empty() && fraction.is_empty())
+        && whole.chars().all(|character| character.is_ascii_digit())
+        && fraction.chars().all(|character| character.is_ascii_digit());
+    plain.then(|| text.parse().ok()).flatten()
 }
 
 #[cfg(test)]

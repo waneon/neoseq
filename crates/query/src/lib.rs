@@ -35,6 +35,6 @@ pub use plan::{
     RelativeDateUnit, derive_plan_source,
 };
 pub use vocab::{
-    DEFAULT_PROPERTY_NS, ENTITY_NS, MATCHES_TEXT, NEO_NS, PROPERTY_KEY_NS, PROPERTY_NS,
-    QUERY_LANGUAGE, entity_iri,
+    DEFAULT_PROPERTY_NS, ENDS_WITH_TEXT, ENTITY_NS, MATCHES_TEXT, NEO_NS, PROPERTY_KEY_NS,
+    PROPERTY_NS, QUERY_LANGUAGE, STARTS_WITH_TEXT, entity_iri,
 };

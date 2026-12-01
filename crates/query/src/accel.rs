@@ -7,7 +7,7 @@ use crate::api::term_error;
 use crate::index::postings::{Comparison, PropertyIndex, ordered_value};
 use crate::index::text::TextIndex;
 use crate::sandbox::{TextCall, TextNeedle, binding_literal, resolve_text_needle};
-use crate::vocab::{MATCHES_TEXT, NEO_CONTENT, NEO_NAME, named};
+use crate::vocab::{NEO_CONTENT, NEO_NAME, named, text_function};
 use crate::{QueryError, RdfTerm};
 use oxigraph::model::{Literal, Term, Variable, vocab::rdf};
 use roaring::RoaringBitmap;
@@ -137,7 +137,7 @@ pub(crate) fn select_top_k_candidates(
         for leaf in leaves {
             match leaf {
                 Expression::FunctionCall(Function::Custom(function), arguments)
-                    if function.as_str() == MATCHES_TEXT =>
+                    if text_function(function.as_str()).is_some() =>
                 {
                     let [Expression::Variable(content), needle] = arguments.as_slice() else {
                         return Ok(None);
@@ -151,6 +151,8 @@ pub(crate) fn select_top_k_candidates(
                     let Some(needle) = expression_literal(needle, bindings)? else {
                         return Ok(None);
                     };
+                    // Text that starts or ends with the needle also contains
+                    // it, so the containing candidates cover every position.
                     let Some(matches) = text_index.candidate_ids(&needle, normalized_text) else {
                         return Ok(None);
                     };
@@ -473,7 +475,7 @@ pub(crate) fn filter_leaves<'a>(
         filter_leaves(left, leaves) && filter_leaves(right, leaves)
     } else if matches!(
         expression,
-        Expression::FunctionCall(Function::Custom(function), _) if function.as_str() == MATCHES_TEXT
+        Expression::FunctionCall(Function::Custom(function), _) if text_function(function.as_str()).is_some()
     ) || matches!(
         expression,
         Expression::Equal(_, _)
@@ -792,7 +794,7 @@ pub(crate) fn collect_conjunctive_text_calls(expression: &Expression, calls: &mu
             collect_conjunctive_text_calls(right, calls);
         }
         Expression::FunctionCall(Function::Custom(function), arguments)
-            if function.as_str() == MATCHES_TEXT =>
+            if text_function(function.as_str()).is_some() =>
         {
             if let [Expression::Variable(content), needle] = arguments.as_slice() {
                 let needle = match needle {

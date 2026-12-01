@@ -50,7 +50,7 @@ The projection emits no blank nodes. Its principal triples are:
 A root block's parent and `neo:owner` are its page or tag IRI; other blocks point
 to their parent block while retaining the same owner. `neo:page` remains on
 page-owned blocks for compatible fast page scoping and is absent from tag-owned
-blocks. Sibling indexes are zero-based `xsd:integer` values derived from the current visible tree order.
+blocks; the builder's page field reads `neo:owner`. Sibling indexes are zero-based `xsd:integer` values derived from the current visible tree order.
 Standard property paths such as `neo:parent+` express ancestry; a private reachability
 accelerator may optimize them without changing the RDF projection.
 
@@ -83,7 +83,7 @@ Each open graph owns an Oxigraph in-memory store backed by:
 - Oxigraph's optimizer and evaluator, plus its parser for raw SPARQL only;
 - a compact outline-owner-to-entity-subject ledger for targeted retraction;
 - a normalized-text cache and compressed trigram postings used by the versioned
-  `neo:matchesText` function;
+  text functions;
 - compressed exact-property postings and typed ordered property values used for
   bounded candidate selection.
 
@@ -154,11 +154,16 @@ are rejected before planning. This fixes one local default graph and prevents
 I/O or mutation by construction. Evaluation uses simple entailment only; the
 runtime does not infer additional RDF, RDFS, or OWL triples.
 
-Normalized content search uses the sole v1 extension function
-`neo:matchesText(?content, ?needle)`. The first argument must be the object of an
-`neo:content` or `neo:name` pattern and the needle must be a literal or a bound
-literal parameter. The core validates this shape before planning so postings
-cannot change its meaning. Its normalization and matching rules are part of the
+Normalized text search uses the v1 extension functions
+`neo:matchesText(?text, ?needle)`, `neo:startsWithText(?text, ?needle)`, and
+`neo:endsWithText(?text, ?needle)`. They share one analyzer and differ only in
+where the needle must sit. The first argument must be the object of a
+`neo:content`, `neo:name`, or property-value pattern, and the needle must be a
+literal or a bound literal parameter. The core validates this shape before
+planning so postings cannot change its meaning; postings narrow only content
+and names, where text that starts or ends with a needle also contains it. The
+analyzer lowercases and treats every run of punctuation and whitespace as one
+word break, on both sides. Its normalization and matching rules are part of the
 analyzer-version fixture. All other expressions follow SPARQL 1.1 semantics.
 Symbol-only needles match their literal spelling, and a symbol attached to a
 word (the `++` of `C++`) must also appear literally; a joiner between two words
@@ -207,22 +212,44 @@ also the subject's field and column rule.
 A registry property has its declared type. A graph-defined property has none in
 the plan grammar. Validation and lowering ask the semantics without a catalog,
 so a plan means the same whatever the graph stores: the compiler accepts any
-operator whose value shape is coherent and compares as the type the condition's
-value carries. Result descriptors and the builder vocabulary ask with the
-index's catalog, so the builder offers, and a column orders by, the type the
-graph stores. A key stored with several types resolves to the type most of its
-values carry, with a fixed tie order; a key with no stored value is untyped and
-offered as text.
+operator whose value shape is coherent. Result descriptors and the builder
+vocabulary ask with the index's catalog, so the builder offers, and a column
+orders by, the type the graph stores. A key stored with several types resolves
+to the type most of its values carry, with a fixed tie order; a key with no
+stored value is untyped and offered as text.
 
 The catalog is maintained beside the property postings, one entity at a time,
 so it follows incremental deltas and describes the whole graph rather than the
-outlines a client has loaded. It counts every stored key, from field markers and
-values alike, by value type; a tag default counts as a stored value of its key.
+outlines a client has loaded. It counts every key an entity stores, from field
+markers and values alike, by value type. A tag default is what the tag copies
+onto an entity when the tag is added there, not a value any entity has, so no
+condition reads it and the catalog leaves it out. A key only a tag default
+holds is offered nowhere until some entity stores it.
 A `catalog` request returns it with the vocabulary for every subject: each
 field and column with its semantics. The client shares one catalog answer per
 canonical revision across every mounted surface and keeps the previous one on
 screen while the next is read. TypeScript owns only locale facts: collation,
 labels, date formatting, and which fields a generic surface shows.
+
+A condition means the same thing whatever field it is on and however the value
+is stored, and it compares what a reader sees:
+
+- "Contains", "starts with", and "ends with" run the text analyzer on every
+  field, a subject's own text and a text property alike, so case and the
+  punctuation between words never matter on one field and count on another.
+- "Is" and "any of" on text compare the text exactly as written, on content,
+  registry properties, and graph-defined properties alike. A choice is matched
+  by its stored spelling, never by a translated label.
+- A graph-defined property compares each stored value as the type it is stored
+  with, whichever type the operand was typed as: a number by value, a date as
+  a date, text exactly, and a page by identity. Text that reads as a plain
+  number or a date also names that number or date, and a number or date also
+  names the text it is written as, so "is 3" matches a stored number 3 and a
+  stored text "3" whether the builder offered a number or a text input.
+  Ordering compares only values of the operand's type; text never orders
+  against numbers or dates.
+- The page field is the page or tag that owns a block, the same document
+  `ancestor` reaches last, so a tag picked there finds the blocks written on it.
 
 A comparison matches only a subject that has the field's value: "is not",
 "does not contain", and "is unchecked" never match a subject without one. Only
@@ -518,22 +545,6 @@ reducer and its hook), `authority.ts` (the three write ports), `views.ts`
 edit's states and its hook), and the components that draw them. A stored plan is
 checked only for the shape the builder renders; the core is its validator.
 
-## Semantic Inconsistencies Kept
-
-These differences are user-visible today and are deliberately left as they are:
-
-- "contains" on a subject's text runs `neo:matchesText`, the normalized word
-  match, while "contains", "starts with", and "ends with" on a text property
-  compare lowercased characters, so punctuation matters only for properties.
-- A key stored only as a tag default is offered for blocks and pages, but a
-  condition reads `prop:` values, which tag defaults never are, so it matches
-  nothing until a subject stores the key itself.
-- `page` names the page that owns a block and is absent for blocks a tag owns,
-  while `ancestor` also reaches the tag above them.
-- A graph-defined property compares as the type of the operand, so "is" with a
-  number matches a stored number by value while "is" with text matches only an
-  identical string term.
-
 ## Verification
 
 - Projection fixtures cover entity relations, all property types, repeated
@@ -548,7 +559,8 @@ These differences are user-visible today and are deliberately left as they are:
 - Accelerator tests compare accelerated and unaccelerated answers, including
   integer bounds over stored doubles on graphs large enough to use top-k.
 - Semantics and catalog tests pin declared and stored typing, ranked absence,
-  moment companions, editability, and catalog upkeep across deltas; component
+  moment companions, editability, and catalog upkeep across deltas, and that
+  each condition rule above holds on every field and stored type; component
   tests check that the builder offers a property stored only on an unloaded
   page and that every offered condition is one the engine accepts.
 

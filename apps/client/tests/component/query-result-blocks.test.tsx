@@ -394,7 +394,7 @@ describe("query result blocks", () => {
       within(table)
         .queryAllByRole("columnheader")
         .map((cell) => cell.textContent),
-    ).toEqual(["Text", "Page", "Scheduled"]);
+    ).toEqual(["Text", "Page or tag", "Scheduled"]);
   });
 
   // A moment's status rides with it, so a settled task loses its urgency whether

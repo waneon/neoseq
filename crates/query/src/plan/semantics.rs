@@ -400,7 +400,8 @@ impl FieldSemantics {
             Between, Contains, EndsWith, Gt, Gte, Lt, Lte, NotContains, StartsWith,
         };
         if self.typing != FieldTyping::Declared {
-            // An untyped field compares as the type its operand carries.
+            // A graph-defined field compares each stored value as its own type,
+            // so an operand only has to suit the operator.
             let coherent = match op {
                 Contains | NotContains | StartsWith | EndsWith => {
                     matches!(value, PlanValue::Text { .. })
@@ -428,27 +429,38 @@ impl FieldSemantics {
         }
     }
 
-    /// Whether equality compares RDF terms rather than values. Numbers compare
-    /// by value, so `3` equals a stored `3.0`.
-    pub(crate) fn equals_by_term(&self, value: &PlanValue) -> bool {
-        if self.typing != FieldTyping::Declared {
-            return !matches!(value, PlanValue::Number { .. });
+    /// How "is" and "any of" compare an operand with a stored value.
+    pub(crate) fn equality(&self) -> Equality {
+        match (self.typing, self.value) {
+            (FieldTyping::Declared, ValueKind::Number | ValueKind::Integer) => Equality::Value,
+            (FieldTyping::Declared, _) => Equality::Term,
+            _ => Equality::StoredType,
         }
-        !matches!(self.value, ValueKind::Number | ValueKind::Integer)
     }
 
-    /// What a bare `any_of` member names: a page, a tag, text, or for an
-    /// untyped field either text or a page.
-    pub(crate) fn list_members(&self) -> &'static [ListMember] {
-        if self.typing != FieldTyping::Declared {
-            return &[ListMember::Text, ListMember::Page];
-        }
-        match self.value {
-            ValueKind::Page => &[ListMember::Page],
-            ValueKind::Tag => &[ListMember::Tag],
-            _ => &[ListMember::Text],
+    /// What a bare `any_of` member names: a page, a tag, or text. A
+    /// graph-defined property compares a member the way "is" compares text.
+    pub(crate) fn list_member(&self) -> ListMember {
+        match (self.typing, self.value) {
+            (FieldTyping::Declared, ValueKind::Page) => ListMember::Page,
+            (FieldTyping::Declared, ValueKind::Tag) => ListMember::Tag,
+            _ => ListMember::Text,
         }
     }
+}
+
+/// How "is" compares an operand with a stored value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Equality {
+    /// The stored term itself: text exactly as written, a date, a reference.
+    Term,
+    /// By number, so `3` equals a stored `3.0`.
+    Value,
+    /// A graph-defined property has no declared type, so each stored value
+    /// compares as the type it is stored with, whichever type the operand
+    /// carries: text `3` and number `3` both match a stored number `3` and a
+    /// stored text `3`.
+    StoredType,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

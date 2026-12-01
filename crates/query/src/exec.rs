@@ -4,10 +4,10 @@ use crate::accel::{inject_query_bindings, inject_text_candidates, select_top_k_c
 use crate::api::{index_error, term_error};
 use crate::entity_identity;
 use crate::index::GraphIndex;
-use crate::index::text::{has_attached_symbol, normalize_text};
+use crate::index::text::{TextPosition, normalize_text, text_matches};
 use crate::plan::semantics::vocabulary;
 use crate::sandbox::{resolve_text_needle, validate_query};
-use crate::vocab::{ENTITY_NS, MATCHES_TEXT, QUERY_LANGUAGE};
+use crate::vocab::{ENDS_WITH_TEXT, ENTITY_NS, MATCHES_TEXT, QUERY_LANGUAGE, STARTS_WITH_TEXT};
 use crate::{
     AuthoredQueryRequest, LogicalQuery, LogicalQueryRequest, QueryBudget, QueryError, QueryRequest,
     QueryResult, RdfTerm,
@@ -15,6 +15,7 @@ use crate::{
 use oxigraph::model::{Dataset, GraphNameRef, Literal, NamedNode, Term};
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 pub(crate) struct ResultBudget {
     values: usize,
@@ -153,39 +154,52 @@ impl GraphIndex {
             .map(|subjects| self.candidate_dataset(subjects))
             .transpose()?;
 
-        let normalized_text = self.normalized_text.clone();
-        let matcher = NamedNode::new(MATCHES_TEXT).map_err(term_error)?;
-        let prepared = SparqlEvaluator::new()
-            .with_custom_function(matcher, move |arguments| {
-                let [Term::Literal(content), Term::Literal(needle)] = arguments else {
-                    return None;
-                };
-                let fallback;
-                let normalized_needle = if let Some(needle) = normalized_needles.get(needle.value())
-                {
-                    needle.as_str()
-                } else {
-                    fallback = normalize_text(needle.value());
-                    &fallback
-                };
-                // A symbol-only query has no analyzed words. Match its literal
-                // spelling instead of treating the empty analysis as a wildcard.
-                let matches = if normalized_needle.is_empty() {
-                    let literal = needle.value().trim();
-                    !literal.is_empty() && content.value().contains(literal)
-                } else {
-                    normalized_text.get(content.value()).map_or_else(
-                        || normalize_text(content.value()).contains(normalized_needle),
-                        |normalized| normalized.contains(normalized_needle),
-                    ) && (!has_attached_symbol(needle.value())
-                        || content
-                            .value()
-                            .to_lowercase()
-                            .contains(&needle.value().trim().to_lowercase()))
-                };
-                Some(Literal::from(matches).into())
-            })
-            .for_query(query);
+        let normalized_text = Arc::new(self.normalized_text.clone());
+        let normalized_needles = Arc::new(normalized_needles);
+        let mut evaluator = SparqlEvaluator::new();
+        for (function, position) in [
+            (MATCHES_TEXT, TextPosition::Anywhere),
+            (STARTS_WITH_TEXT, TextPosition::Start),
+            (ENDS_WITH_TEXT, TextPosition::End),
+        ] {
+            let normalized_text = Arc::clone(&normalized_text);
+            let normalized_needles = Arc::clone(&normalized_needles);
+            evaluator = evaluator.with_custom_function(
+                NamedNode::new(function).map_err(term_error)?,
+                move |arguments| {
+                    let [Term::Literal(value), Term::Literal(needle)] = arguments else {
+                        return None;
+                    };
+                    let analyzed_needle;
+                    let normalized_needle = match normalized_needles.get(needle.value()) {
+                        Some(normalized) => normalized.as_str(),
+                        None => {
+                            analyzed_needle = normalize_text(needle.value());
+                            &analyzed_needle
+                        }
+                    };
+                    let analyzed_value;
+                    let normalized_value = match normalized_text.get(value.value()) {
+                        Some(normalized) => normalized.as_str(),
+                        None => {
+                            analyzed_value = normalize_text(value.value());
+                            &analyzed_value
+                        }
+                    };
+                    Some(
+                        Literal::from(text_matches(
+                            value.value(),
+                            normalized_value,
+                            needle.value(),
+                            normalized_needle,
+                            position,
+                        ))
+                        .into(),
+                    )
+                },
+            );
+        }
+        let prepared = evaluator.for_query(query);
 
         let evaluated = if let Some(dataset) = candidate_dataset.as_ref() {
             prepared.on_queryable_dataset(dataset).execute()

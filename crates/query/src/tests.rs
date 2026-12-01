@@ -1517,10 +1517,11 @@ fn catalog_lists_every_stored_key_with_its_types_and_follows_deltas() {
             .any(|property| property.key == "user.empty")
     );
     assert!(stored(&properties, "user.empty").is_empty());
-    // A tag default is a stored value of its key.
-    assert_eq!(
-        stored(&properties, "builtin.task-priority"),
-        [(StoredType::String, 1)]
+    // A tag default is not a value any entity has, so no condition reads it.
+    assert!(
+        !properties
+            .iter()
+            .any(|property| property.key == "builtin.task-priority")
     );
 
     let block = vocabulary
@@ -1733,4 +1734,314 @@ fn child_of_tag() -> BlockSnapshot {
         tags: vec![],
         children: vec![],
     }
+}
+
+/// The IDs of the subjects one condition selects, in subject order.
+fn selected(index: &GraphIndex, subject: PlanSubject, condition: serde_json::Value) -> Vec<String> {
+    let mut condition = condition;
+    condition["id"] = "c".into();
+    condition["kind"] = "condition".into();
+    let mut plan =
+        built_plan(serde_json::json!([{"id": "subject", "source": {"kind": "subject"}}]));
+    plan.subject = subject;
+    plan.where_clause = serde_json::from_value(serde_json::json!({
+        "id": "root", "kind": "group", "match": "all", "children": [condition]
+    }))
+    .unwrap();
+    let QueryResult::Built { rows, .. } = index.execute_authored(built_request(plan)).unwrap()
+    else {
+        panic!("expected built result")
+    };
+    rows.into_iter()
+        .map(|row| match row.subject {
+            QueryEntityRef::Page { id } | QueryEntityRef::Tag { id } => id,
+            QueryEntityRef::Block { id, .. } => id,
+        })
+        .collect()
+}
+
+/// "Contains", "starts with", and "ends with" analyze a property's text the
+/// way they analyze a block's own text: case and punctuation between words
+/// never decide a match on one field and not on another.
+#[test]
+fn text_operators_analyze_properties_and_content_alike() {
+    let text = "Draft: (Ship) the C# engine.";
+    let mut graph = snapshot();
+    let block = &mut graph.pages[0].blocks[0];
+    block.markdown = text.into();
+    block.content = vec![domain::InlineContent::Markdown { value: text.into() }];
+    block.properties = bag([single("user.note", PropertyValue::String(text.into()))]);
+    let index = GraphIndex::new(&graph).unwrap();
+    for (op, needle, matches) in [
+        ("contains", "SHIP the", true),
+        ("contains", "draft ship", true),
+        ("contains", "c#", true),
+        ("contains", "C++", false),
+        ("contains", "(", true),
+        ("contains", "!", false),
+        ("starts_with", "draft ship", true),
+        ("starts_with", "DRAFT:", true),
+        ("starts_with", "ship", false),
+        ("ends_with", "Engine", true),
+        ("ends_with", "c# engine", true),
+        ("ends_with", ".", true),
+        ("ends_with", "draft", false),
+    ] {
+        let expected: &[&str] = if matches { &["todo-1"] } else { &[] };
+        for field in [
+            serde_json::json!({"kind": "content"}),
+            serde_json::json!({"kind": "property", "key": "user.note"}),
+        ] {
+            assert_eq!(
+                selected(
+                    &index,
+                    PlanSubject::Block,
+                    serde_json::json!({"field": field, "op": op, "value": {"type": "text", "value": needle}}),
+                ),
+                expected,
+                "{op} {needle:?} on {field}"
+            );
+        }
+    }
+}
+
+/// Raw SPARQL reaches the same analyzer through the versioned text functions,
+/// on any stored text but nothing else.
+#[test]
+fn text_functions_accept_property_values_but_not_other_objects() {
+    let mut graph = snapshot();
+    graph.pages[0].blocks[0].properties = bag([single(
+        "user.note",
+        PropertyValue::String("Ship, today!".into()),
+    )]);
+    let index = GraphIndex::new(&graph).unwrap();
+    for (function, needle, expected) in [
+        ("matchesText", "SHIP today", true),
+        ("startsWithText", "ship", true),
+        ("endsWithText", "today", true),
+        ("endsWithText", "ship", false),
+    ] {
+        let QueryResult::Ask { value, .. } = index
+            .execute(request(&format!(
+                "PREFIX neo: <{NEO_NS}> PREFIX prop: <{PROPERTY_NS}> \
+                 ASK {{ ?block prop:user.note ?note . FILTER(neo:{function}(?note, \"{needle}\")) }}"
+            )))
+            .unwrap()
+        else {
+            panic!("expected ASK")
+        };
+        assert_eq!(value, expected, "{function} {needle:?}");
+    }
+    assert!(matches!(
+        index.execute(request(&format!(
+            "PREFIX neo: <{NEO_NS}> ASK {{ ?block neo:owner ?owner . FILTER(neo:startsWithText(?owner, \"x\")) }}"
+        ))),
+        Err(QueryError::Disallowed(_))
+    ));
+}
+
+/// A key only a tag default stores is a value no entity has, so the builder
+/// offers it for no subject until an entity stores it.
+#[test]
+fn catalog_offers_no_key_that_only_a_tag_default_stores() {
+    let mut source = snapshot();
+    source.tags[0].defaults = bag([single("user.genre", PropertyValue::String("essay".into()))]);
+    let offered = |index: &GraphIndex| {
+        let (properties, vocabulary) = catalog(index);
+        let field = PlanField::Property {
+            key: "user.genre".into(),
+        };
+        (
+            properties
+                .iter()
+                .any(|property| property.key == "user.genre"),
+            vocabulary
+                .iter()
+                .filter(|subject| subject.fields.iter().any(|item| item.field == field))
+                .map(|subject| subject.subject)
+                .collect::<Vec<_>>(),
+        )
+    };
+    let mut index = GraphIndex::new(&source).unwrap();
+    assert_eq!(offered(&index), (false, vec![]));
+    assert!(
+        selected(
+            &index,
+            PlanSubject::Block,
+            serde_json::json!({"field": {"kind": "property", "key": "user.genre"}, "op": "is_set"}),
+        )
+        .is_empty()
+    );
+
+    source.pages[0].blocks[0].properties =
+        bag([single("user.genre", PropertyValue::String("essay".into()))]);
+    index
+        .apply_delta(IndexDelta::new(
+            snapshot_fingerprint(&source).unwrap(),
+            [IndexChange::Upsert(IndexUnit::Page(
+                source.pages[0].clone(),
+            ))],
+        ))
+        .unwrap();
+    assert_eq!(
+        offered(&index),
+        (
+            true,
+            vec![PlanSubject::Block, PlanSubject::Page, PlanSubject::Tag]
+        )
+    );
+}
+
+/// The page field names the page or tag that owns a block, the same document
+/// `ancestor` reaches last, so a tag picked there finds the blocks on it.
+#[test]
+fn page_field_names_the_page_or_tag_that_owns_a_block() {
+    let mut source = snapshot();
+    source.tags[0].blocks.push(child_of_tag());
+    let index = GraphIndex::new(&source).unwrap();
+    let page = |op: &str, value: Option<&str>| {
+        let mut condition = serde_json::json!({"field": {"kind": "page"}, "op": op});
+        if let Some(value) = value {
+            condition["value"] = serde_json::json!({"type": "page", "value": value});
+        }
+        selected(&index, PlanSubject::Block, condition)
+    };
+    assert_eq!(page("equals", Some("project")), ["tag-note"]);
+    assert_eq!(page("equals", Some("today")), ["todo-1"]);
+    assert_eq!(page("not_equals", Some("today")), ["tag-note"]);
+    assert!(page("is_empty", None).is_empty());
+    assert_eq!(
+        selected(
+            &index,
+            PlanSubject::Block,
+            serde_json::json!({"field": {"kind": "ancestor"}, "op": "equals", "value": {"type": "page", "value": "project"}}),
+        ),
+        ["tag-note"]
+    );
+
+    let plan = built_plan(serde_json::json!([{"id": "page", "source": {"kind": "page"}}]));
+    let QueryResult::Built { rows, .. } = index.execute_authored(built_request(plan)).unwrap()
+    else {
+        panic!("expected built result")
+    };
+    let owner = rows
+        .iter()
+        .find(|row| matches!(&row.subject, QueryEntityRef::Block { id, .. } if id == "tag-note"))
+        .unwrap();
+    assert!(matches!(
+        &owner.values["page"][..],
+        [RdfTerm::Iri { entity: Some(QueryEntityRef::Tag { id }), .. }] if id == "project"
+    ));
+}
+
+/// "Is" on a graph-defined property compares each stored value as the type it
+/// is stored with, so the condition matches the same entities whether its
+/// operand was typed as a number, a date, or text. Text compares exactly, as
+/// it does on a registry text property.
+#[test]
+fn graph_property_equality_ignores_the_type_the_operand_was_typed_as() {
+    let mut source = snapshot();
+    let template = source.pages[0].clone();
+    let page = |id: &str, value: PropertyValue| {
+        let mut page = template.clone();
+        page.id = PageId::new(id).unwrap();
+        page.tags.clear();
+        page.blocks.clear();
+        page.properties = bag([single("user.size", value)]);
+        page
+    };
+    source.pages.extend([
+        page("number", PropertyValue::Number(3.0)),
+        page("text", PropertyValue::String("3".into())),
+        page("other", PropertyValue::String("4".into())),
+        page("word", PropertyValue::String("Large".into())),
+        page(
+            "date",
+            PropertyValue::Date(LocalDate::new("2026-08-18").unwrap()),
+        ),
+        page("date-text", PropertyValue::String("2026-08-18".into())),
+    ]);
+    let index = GraphIndex::new(&source).unwrap();
+    let size = |op: &str, value: serde_json::Value| {
+        selected(
+            &index,
+            PlanSubject::Page,
+            serde_json::json!({"field": {"kind": "property", "key": "user.size"}, "op": op, "value": value}),
+        )
+    };
+    let three = ["number", "text"];
+    assert_eq!(
+        size("equals", serde_json::json!({"type": "number", "value": 3})),
+        three
+    );
+    assert_eq!(
+        size("equals", serde_json::json!({"type": "text", "value": "3"})),
+        three
+    );
+    assert_eq!(
+        size(
+            "equals",
+            serde_json::json!({"type": "text", "value": "3.0"})
+        ),
+        ["number"]
+    );
+    assert_eq!(
+        size(
+            "any_of",
+            serde_json::json!({"type": "list", "values": ["3"]})
+        ),
+        three
+    );
+    assert_eq!(
+        size(
+            "not_equals",
+            serde_json::json!({"type": "number", "value": 3})
+        ),
+        ["date", "date-text", "other", "word"]
+    );
+    let day = ["date", "date-text"];
+    assert_eq!(
+        size(
+            "equals",
+            serde_json::json!({"type": "date", "value": "2026-08-18"})
+        ),
+        day
+    );
+    assert_eq!(
+        size(
+            "equals",
+            serde_json::json!({"type": "text", "value": "2026-08-18"})
+        ),
+        day
+    );
+    assert_eq!(
+        size(
+            "equals",
+            serde_json::json!({"type": "relative", "value": {"unit": "day", "offset": 0}})
+        ),
+        day
+    );
+    // Text is equal only as written, on a graph property as on a registry one.
+    assert_eq!(
+        size(
+            "equals",
+            serde_json::json!({"type": "text", "value": "Large"})
+        ),
+        ["word"]
+    );
+    assert!(
+        size(
+            "equals",
+            serde_json::json!({"type": "text", "value": "large"})
+        )
+        .is_empty()
+    );
+    assert!(
+        selected(
+            &index,
+            PlanSubject::Block,
+            serde_json::json!({"field": {"kind": "property", "key": "builtin.task-status"}, "op": "equals", "value": {"type": "text", "value": "TODO"}}),
+        )
+        .is_empty()
+    );
 }

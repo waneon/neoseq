@@ -2,6 +2,7 @@
 
 use crate::QueryError;
 use crate::api::term_error;
+use crate::index::text::TextPosition;
 use domain::GraphId;
 use oxigraph::model::NamedNode;
 
@@ -13,8 +14,21 @@ pub const DEFAULT_PROPERTY_NS: &str = "urn:neoseq:default-property:";
 pub const PROPERTY_KEY_NS: &str = "urn:neoseq:property-key:";
 pub const ENTITY_NS: &str = "urn:neoseq:entity:";
 pub const MATCHES_TEXT: &str = "urn:neoseq:vocab:v1:matchesText";
+pub const STARTS_WITH_TEXT: &str = "urn:neoseq:vocab:v1:startsWithText";
+pub const ENDS_WITH_TEXT: &str = "urn:neoseq:vocab:v1:endsWithText";
 pub(crate) const NEO_CONTENT: &str = "urn:neoseq:vocab:v1:content";
 pub(crate) const NEO_NAME: &str = "urn:neoseq:vocab:v1:name";
+
+/// Where a versioned text function looks for its needle, or `None` for any
+/// other function. The three share one analyzer and differ only in position.
+pub(crate) fn text_function(function: &str) -> Option<TextPosition> {
+    match function {
+        MATCHES_TEXT => Some(TextPosition::Anywhere),
+        STARTS_WITH_TEXT => Some(TextPosition::Start),
+        ENDS_WITH_TEXT => Some(TextPosition::End),
+        _ => None,
+    }
+}
 
 pub fn entity_iri(graph_id: &GraphId, kind: &str, id: &str) -> Result<NamedNode, QueryError> {
     let kind = if kind == "tag" { "page" } else { kind };

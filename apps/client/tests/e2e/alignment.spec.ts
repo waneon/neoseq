@@ -53,7 +53,7 @@ test("block metadata and mixed query values retain one vertical center", async (
 
   await query.getByTestId("query-columns-trigger").click();
   const columns = page.getByTestId("query-columns-panel");
-  for (const label of ["Page", "Tags", "Status"]) {
+  for (const label of ["Page or tag", "Tags", "Status"]) {
     const choice = columns.getByRole("checkbox", { name: label, exact: true });
     if (!(await choice.isChecked())) {
       await app.saved(() => choice.click());

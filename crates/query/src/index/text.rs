@@ -156,6 +156,48 @@ pub(crate) fn text_trigrams(value: &str) -> BTreeSet<[char; 3]> {
         .collect()
 }
 
+/// Where a needle must sit in the text it matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TextPosition {
+    Anywhere,
+    Start,
+    End,
+}
+
+/// Whether `value` matches `needle` at `position` under the analyzer.
+///
+/// Both sides compare analyzed: case and punctuation between words do not
+/// matter. A symbol-only needle has no analyzed words, so it matches its own
+/// spelling instead of everything, and a symbol attached to a word (the `++`
+/// of `C++`) must also appear as written. `normalized_value` and
+/// `normalized_needle` are the analyzed forms, passed in so a caller can cache
+/// them.
+pub(crate) fn text_matches(
+    value: &str,
+    normalized_value: &str,
+    needle: &str,
+    normalized_needle: &str,
+    position: TextPosition,
+) -> bool {
+    if normalized_needle.is_empty() {
+        let literal = needle.trim();
+        return !literal.is_empty()
+            && match position {
+                TextPosition::Anywhere => value.contains(literal),
+                TextPosition::Start => value.trim_start().starts_with(literal),
+                TextPosition::End => value.trim_end().ends_with(literal),
+            };
+    }
+    let analyzed = match position {
+        TextPosition::Anywhere => normalized_value.contains(normalized_needle),
+        TextPosition::Start => normalized_value.starts_with(normalized_needle),
+        TextPosition::End => normalized_value.ends_with(normalized_needle),
+    };
+    analyzed
+        && (!has_attached_symbol(needle)
+            || value.to_lowercase().contains(&needle.trim().to_lowercase()))
+}
+
 /// Whether a symbol in `needle` belongs to a word rather than joining two:
 /// the "++" of "C++" or the "#" of "C#", which analysis would drop and so turn
 /// into a wildcard. A joiner such as the "-" of "foo-bar" only separates words.

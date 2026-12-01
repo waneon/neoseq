@@ -328,7 +328,7 @@ describe("query result views", () => {
     // A list draws the canonical block rather than the table's result cells.
     await chooseFromMenu(user, screen.getByTestId("query-view-trigger"), "List");
     const list = await screen.findByTestId("query-list");
-    expect(within(list).queryByText("Page")).not.toBeInTheDocument();
+    expect(within(list).queryByText("Page or tag")).not.toBeInTheDocument();
     expect(screen.queryByTestId("query-columns-trigger")).not.toBeInTheDocument();
     expect(
       storedQuery(harness)?.views[0]?.columns.find((column) => column.variable === "page")?.hidden,
@@ -379,7 +379,7 @@ describe("query result views", () => {
       within(table)
         .getAllByRole("columnheader")
         .map((heading) => heading.textContent?.replace(/Resize.*/, "").trim());
-    expect(headings()).toEqual(["Text", "Page"]);
+    expect(headings()).toEqual(["Text", "Page or tag"]);
 
     const transfer = { setData: () => {}, getData: () => "", dropEffect: "", effectAllowed: "" };
     const cells = within(table).getAllByRole("columnheader");
@@ -392,10 +392,10 @@ describe("query result views", () => {
       "data-seam",
       "after",
     );
-    expect(headings()).toEqual(["Text", "Page"]);
+    expect(headings()).toEqual(["Text", "Page or tag"]);
 
     fireEvent.drop(cells[1], { dataTransfer: transfer });
-    await waitFor(() => expect(headings()).toEqual(["Page", "Text"]));
+    await waitFor(() => expect(headings()).toEqual(["Page or tag", "Text"]));
     // A running order the view now owns, with every column's own record intact.
     expect(storedQuery(harness)?.views[0]?.columns.map((column) => column.variable)).toEqual([
       "page",
@@ -644,7 +644,7 @@ describe("query result views", () => {
 
     const table = await screen.findByTestId("query-table");
     await user.click(within(table).getByRole("button", { name: "Text", exact: true }));
-    await user.click(within(table).getByRole("button", { name: "Page", exact: true }));
+    await user.click(within(table).getByRole("button", { name: "Page or tag", exact: true }));
     await waitFor(() =>
       expect(savedSort()).toEqual([
         { variable: "text", descending: false },
@@ -654,11 +654,11 @@ describe("query result views", () => {
     // Rank appears exactly when there is a second term for it to precede.
     const heading = (name: RegExp) => within(table).getByRole("columnheader", { name });
     expect(heading(/Text/)).toHaveTextContent("Text1");
-    expect(heading(/Page/)).toHaveTextContent("Page2");
+    expect(heading(/Page/)).toHaveTextContent("Page or tag2");
 
     await user.click(screen.getByTestId("query-sort-trigger"));
     const panel = await screen.findByTestId("query-sort-panel");
-    await user.click(within(panel).getByRole("button", { name: "Move Page earlier" }));
+    await user.click(within(panel).getByRole("button", { name: "Move Page or tag earlier" }));
     await waitFor(() =>
       expect(savedSort()).toEqual([
         { variable: "page", descending: false },

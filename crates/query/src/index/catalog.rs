@@ -1,9 +1,13 @@
-//! Every property key the graph stores, and the types its values are stored with.
+//! Every property key a condition can match, and the types its values are
+//! stored with.
 //!
 //! The catalog is maintained with the property postings, one entity at a time,
-//! so it describes the whole graph whichever outlines a client has loaded.
+//! so it describes the whole graph whichever outlines a client has loaded. It
+//! counts the fields and values pages, blocks, and tags carry. A tag default is
+//! what the tag copies onto an entity when it is added there, not a value any
+//! entity has, so a condition never reads it and the catalog leaves it out.
 
-use crate::vocab::{DEFAULT_PROPERTY_NS, NEO_NS, PROPERTY_KEY_NS, PROPERTY_NS, decode_component};
+use crate::vocab::{NEO_NS, PROPERTY_KEY_NS, PROPERTY_NS, decode_component};
 use oxigraph::model::{Term, Triple, vocab::xsd};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -63,14 +67,11 @@ impl PropertyCatalog {
     }
 
     /// Counts one projected triple in or out. Field markers make a key present;
-    /// value triples type it. Tag defaults count as stored values of their key.
+    /// value triples type it. Tag defaults are neither.
     pub(crate) fn record(&mut self, triple: &Triple, insert: bool) {
         let predicate = triple.predicate.as_str();
         let Some(local) = predicate.strip_prefix(NEO_NS) else {
-            let Some(key) = predicate
-                .strip_prefix(PROPERTY_NS)
-                .or_else(|| predicate.strip_prefix(DEFAULT_PROPERTY_NS))
-            else {
+            let Some(key) = predicate.strip_prefix(PROPERTY_NS) else {
                 return;
             };
             let Some(value_type) = stored_type(&triple.object) else {
@@ -86,7 +87,7 @@ impl PropertyCatalog {
             self.forget_if_empty(&key);
             return;
         };
-        if local != "hasProperty" && local != "hasDefaultProperty" {
+        if local != "hasProperty" {
             return;
         }
         let Term::NamedNode(object) = &triple.object else {
