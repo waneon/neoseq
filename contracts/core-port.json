@@ -36,7 +36,9 @@
     "anyOfMax": 32,
     "conditionMax": 64,
     "depthMax": 4,
-    "sourceProvenance": "# neoseq:query-plan="
+    "sourceProvenance": "# neoseq:query-plan=",
+    "language": "sparql-1.1/neoseq-v1",
+    "viewSortLimit": 8
   },
   "domainPayloads": {
     "open_graph.response.summary": "GraphSummary",

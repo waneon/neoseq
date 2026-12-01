@@ -30,8 +30,8 @@ pub use property::{
     PropertyAccess, PropertyBag, PropertyCopyPolicy, PropertyDocument, PropertyDocumentHeader,
     PropertyError, PropertyField, PropertyOrdering, PropertyPlacement, PropertyShape, PropertySpec,
     PropertyTarget, PropertyType, PropertyValue, PropertyValueSpec, QUERY_DOCUMENT_SCHEMA,
-    QUERY_DOCUMENT_VERSION, QUERY_LANGUAGE, QUERY_PLAN_LIMIT, QUERY_PROPERTY_KEY,
-    QUERY_VIEW_SORT_LIMIT, QueryPlan, REGISTRY, REGISTRY_VERSION, StringSpec, definition,
-    property_copy_policy, registry_fixture, validate_property, validate_property_field,
-    validate_property_shape, validate_property_target, validate_property_write,
+    QUERY_DOCUMENT_VERSION, QUERY_PLAN_LIMIT, QUERY_PROPERTY_KEY, QueryPlan, REGISTRY,
+    REGISTRY_VERSION, StringSpec, definition, property_copy_policy, registry_fixture,
+    validate_property, validate_property_field, validate_property_shape, validate_property_target,
+    validate_property_write,
 };

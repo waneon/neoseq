@@ -1,5 +1,6 @@
 use crate::{
-    LocalDate, PageId, PropertyKey, QueryView, QueryViewId, QueryViewKind, QueryViewOptions,
+    LocalDate, PageId, PropertyKey, QUERY_LANGUAGE, QUERY_VIEW_SORT_LIMIT, QueryView, QueryViewId,
+    QueryViewKind, QueryViewOptions,
 };
 use serde::{Deserialize, Deserializer, Serialize, de};
 use thiserror::Error;
@@ -11,7 +12,6 @@ pub const QUERY_DOCUMENT_SCHEMA: &str = "neoseq.query";
 /// authority in an atomic discriminated `plan_state` register; readers retain
 /// compatibility with the earlier v2 `plan_version` + `plan` pair.
 pub const QUERY_DOCUMENT_VERSION: u32 = 2;
-pub const QUERY_LANGUAGE: &str = "sparql-1.1/neoseq-v1";
 pub const QUERY_PLAN_LIMIT: usize = 32_768;
 /// Maximum source accepted by a local query edit or raw-query execution.
 /// Concurrent text may merge beyond it and is then projected as a conflict.
@@ -19,9 +19,6 @@ pub const MAX_QUERY_SOURCE_BYTES: usize = 65_536;
 /// Maximum number of query views published from one collaborative document.
 /// Concurrent overflow remains canonical data and is projected as a conflict.
 pub const MAX_QUERY_VIEWS: usize = 32;
-/// How many columns one saved view may order by. A reader who needs a ninth
-/// tie-breaker needs a different query, not a longer list.
-pub const QUERY_VIEW_SORT_LIMIT: usize = 8;
 
 #[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

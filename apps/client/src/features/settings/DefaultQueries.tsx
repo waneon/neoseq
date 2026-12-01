@@ -51,7 +51,7 @@ import {
   type DefaultQuery,
 } from "../../entities/default-queries";
 import { useToday } from "../time/use-local-clock";
-import { QUERY_LANGUAGE } from "../../entities/query-document";
+import { QUERY_LANGUAGE } from "../../generated/core-port";
 import { columnSourceKey, offeredColumnSources } from "../../entities/query-vocabulary";
 import {
   decodePlan,

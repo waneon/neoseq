@@ -1,3 +1,4 @@
+import { QUERY_VIEW_SORT_LIMIT } from "../../generated/core-port";
 import { useRef, useState } from "react";
 import { ArrowDownIcon, ArrowUpDownIcon, ArrowUpIcon, XIcon } from "lucide-react";
 import { MenuSelect } from "@/ui/menu-select";
@@ -18,7 +19,8 @@ export interface SortControlEntry {
 }
 
 /** As many terms as the domain will store for one view. */
-export const SORT_LIMIT = 8;
+/** The contract's bound on one view's order, shared with the core's validator. */
+export const SORT_LIMIT = QUERY_VIEW_SORT_LIMIT;
 
 /**
  * The next order after a header press: a column joins the end of the list

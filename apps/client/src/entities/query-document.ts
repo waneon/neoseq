@@ -1,3 +1,4 @@
+import { QUERY_LANGUAGE } from "../generated/core-port";
 import type {
   PropertyDocument,
   QueryPlanDocument,
@@ -8,7 +9,6 @@ import type {
 export const QUERY_DOCUMENT_SCHEMA = "neoseq.query";
 export const QUERY_DOCUMENT_VERSION = 2;
 export const INITIAL_QUERY_VIEW_ID = "all";
-export const QUERY_LANGUAGE = "sparql-1.1/neoseq-v1" as const;
 
 export function initialQueryView(
   source: string,

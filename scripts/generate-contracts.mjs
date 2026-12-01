@@ -96,6 +96,11 @@ pub const PLAN_ANY_OF_MAX: usize = ${queryPlan.anyOfMax};
 pub const PLAN_MAX_CONDITIONS: usize = ${queryPlan.conditionMax};
 pub const PLAN_MAX_DEPTH: usize = ${queryPlan.depthMax};
 pub const QUERY_PLAN_SOURCE_PROVENANCE: &str = ${JSON.stringify(queryPlan.sourceProvenance)};
+/// The raw query language a query document's source is written in.
+pub const QUERY_LANGUAGE: &str = ${JSON.stringify(queryPlan.language)};
+/// How many terms one saved view may order by. A reader who needs a ninth
+/// tie-breaker needs a different query, not a longer list.
+pub const QUERY_VIEW_SORT_LIMIT: usize = ${queryPlan.viewSortLimit};
 
 /// Closed vocabulary for the user-visible meaning of accepted graph transitions.
 #[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
@@ -348,6 +353,8 @@ export const PLAN_ANY_OF_MAX = ${queryPlan.anyOfMax} as const;
 export const PLAN_MAX_CONDITIONS = ${queryPlan.conditionMax} as const;
 export const PLAN_MAX_DEPTH = ${queryPlan.depthMax} as const;
 export const QUERY_PLAN_SOURCE_PROVENANCE = ${JSON.stringify(queryPlan.sourceProvenance)} as const;
+export const QUERY_LANGUAGE = ${JSON.stringify(queryPlan.language)} as const;
+export const QUERY_VIEW_SORT_LIMIT = ${queryPlan.viewSortLimit} as const;
 
 export const SEMANTIC_EVENTS = [
 ${tsSemanticEvents}

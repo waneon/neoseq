@@ -10,6 +10,11 @@ pub const PLAN_ANY_OF_MAX: usize = 32;
 pub const PLAN_MAX_CONDITIONS: usize = 64;
 pub const PLAN_MAX_DEPTH: usize = 4;
 pub const QUERY_PLAN_SOURCE_PROVENANCE: &str = "# neoseq:query-plan=";
+/// The raw query language a query document's source is written in.
+pub const QUERY_LANGUAGE: &str = "sparql-1.1/neoseq-v1";
+/// How many terms one saved view may order by. A reader who needs a ninth
+/// tie-breaker needs a different query, not a longer list.
+pub const QUERY_VIEW_SORT_LIMIT: usize = 8;
 
 /// Closed vocabulary for the user-visible meaning of accepted graph transitions.
 #[cfg_attr(feature = "typescript", derive(ts_rs::TS))]

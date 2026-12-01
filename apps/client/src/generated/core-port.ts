@@ -12,6 +12,8 @@ export const PLAN_ANY_OF_MAX = 32 as const;
 export const PLAN_MAX_CONDITIONS = 64 as const;
 export const PLAN_MAX_DEPTH = 4 as const;
 export const QUERY_PLAN_SOURCE_PROVENANCE = "# neoseq:query-plan=" as const;
+export const QUERY_LANGUAGE = "sparql-1.1/neoseq-v1" as const;
+export const QUERY_VIEW_SORT_LIMIT = 8 as const;
 
 export const SEMANTIC_EVENTS = [
   "CommandDeduplicated",
