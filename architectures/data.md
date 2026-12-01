@@ -25,8 +25,11 @@ remain presentation and command aliases for the same stable ID.
 
 Readers support schema 7, 8 and 9. Existing schema-7 `pages` and `tags` container
 homes remain valid and are read in place, preserving tree IDs and offline causal
-history. Their original home supplies the kind until an explicit conversion
-writes it. New entities always use the common root. A document's name is the
+history. A record's layout is decided by whether it has a `root` map: a
+schema-7 tag keeps its node fields on the record itself, and only the `tags`
+home may hold that layout. Its kind is the `kind` register, or the kind its
+layout was written for until an explicit conversion writes the register. New
+entities always use the common root. A document's name is the
 last-writer-wins `name` register, so concurrent renames settle on one name; a
 schema-8 document keeps its name in the root text until its next rename writes
 the register and empties that text. The first subsequent local command records
@@ -164,10 +167,20 @@ The runtime validates these structural invariants before publishing state:
 - properties and tag records have valid encodings;
 - published classification memberships resolve to live document records.
 
-Local commands additionally enforce semantic and admission constraints such as
-name uniqueness and bounded collection creation. Remote updates are first
-applied to a fork and are published when the merged document remains
-structurally readable. Merge-reachable aggregate disagreements are normalized
+Each stored shape (a document record, a property field, a query document, a
+default query) has one codec. Validation rejects a document when any codec
+reports an issue; projection quarantines the affected unit instead. The codec
+covers everything a peer writes as one register, such as a query view's name,
+columns and sort terms, because a merge cannot break a register both sides
+validated. What merges of valid writes can produce, such as too many views or an
+oversized query source, is never a validation failure.
+
+A server room validates the part of the document an update changed and a
+client validates the whole candidate document, with the same rules, so a room
+never admits state its clients reject. Local commands additionally enforce
+semantic and admission constraints such as name uniqueness and bounded
+collection creation. Remote updates are first applied to a fork and are
+published when the merged document remains structurally readable. Merge-reachable aggregate disagreements are normalized
 by deterministic projection and exposed as typed `GraphConflict` values; they
 are not remote-update failures. Loro determines concurrent text, map, and tree
 merge outcomes; timestamps are user metadata, not ordering authorities.

@@ -24,6 +24,37 @@ The domain layer is pure Rust and does not import Loro, Tokio, Tauri,
 `wasm-bindgen`, SQL, or browser types. `graph-core` translates domain commands
 into Loro operations and Loro changes back into domain DTOs.
 
+## graph-core Structure
+
+`graph-core` separates four concerns that each read the Loro document, and
+keeps every decision about stored data in one place:
+
+- `schema` is the only code that names Loro keys or container types. It opens,
+  forks and creates documents with one configuration sequence, models a page or
+  tag record (its layout and its kind), classifies event paths, and holds one
+  codec per stored shape: property fields, query documents and default queries.
+  A codec reports how stored data departs from the contract instead of deciding
+  what to do about it.
+- `validate` applies the codecs strictly: any reported issue rejects the
+  document. A server room runs it on what an update changed; a client runs it on
+  the whole candidate document. Both run the same rules.
+- `project` applies the same codecs leniently: an issue quarantines the unit it
+  belongs to, and what merges of valid writes produce becomes a `GraphConflict`.
+- `command` plans each command against a read-only view, lowers it by command
+  family into the owned transition IR, and applies the IR on the live document.
+  Planning cannot write; applying is the only place a command writes.
+- `policy` answers the questions all of the above share: the canonical form of
+  a name and the one name index, what counts as deleted and as a journal, and
+  resource limits.
+- `history` owns local undo and redo, `changes` tracks what a command or import
+  changed and publishes it, and `core` orchestrates execution, import and
+  export. `server_graph` is the minimal room document for synchronization.
+
+One admission rule decides which record a command may target. Commands about a
+page require a page and commands about a tag require a tag. Outline owners,
+references and kind changes address a document identity of either kind, so
+offline edits keep working across a conversion.
+
 ## Domain Vocabulary
 
 - `GraphId`, `PageId`, and `BlockId` are opaque stable IDs.
@@ -106,10 +137,11 @@ first moves the root's following unselected siblings under it, after its own
 children. A rejected
 plan leaves no document change or undo item. The UI supplies targets and a move
 destination, but never operation order or undo-group controls. The pure outline
-model and these structural planners live together in `core/outline.rs`.
+model and these structural planners live together in `command/outline.rs`.
 
 The runtime prepares a non-batch, non-history command once before opening its
-transaction. Preparation lowers intent to an immutable `NormalizedTransition`
+transaction, reading the document only through a view that never creates a
+container. Preparation lowers intent to an immutable `NormalizedTransition`
 whose typed operations derive the semantic event, write footprint, timestamps,
 history plan, and result shape. Mutation does not interpret `Command` again.
 Structural planning and fragment resolution are transition inputs fixed against
@@ -131,8 +163,10 @@ canonical inline content without an inserted separator, and adopts the source's
 children after its own. The source identity and metadata are deleted. Validation,
 mutation, and undo cover the complete text-and-tree change atomically.
 
-Local commands keep live regular page and tag names unique in one graph-scoped
-namespace. Comparison trims and collapses whitespace and
+Local commands keep the names of live pages and tags unique in one graph-scoped
+namespace; a journal, a page whose kind is journal, is named by its date and
+takes no part. Command checks and projected conflicts read the same name index.
+Comparison trims and collapses whitespace and
 applies Unicode lowercasing; commands preserve the submitted display form. A
 remote update is first applied to a deep document fork, but a duplicate produced
 by valid concurrent commands is preserved. Snapshot projection emits a typed
