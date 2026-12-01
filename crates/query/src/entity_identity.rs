@@ -1,6 +1,14 @@
 //! Page/tag syntax shares one stable document IRI. Normalize legacy tag IRIs
 //! in parsed algebra, never in authored source or string literal values.
-use super::*;
+use crate::RdfTerm;
+use crate::vocab::ENTITY_NS;
+use oxigraph::model::NamedNode;
+use spargebra::Query;
+use spargebra::algebra::{
+    AggregateExpression, Expression, GraphPattern, OrderExpression, PropertyPathExpression,
+};
+use spargebra::term::{GroundTerm, NamedNodePattern, TermPattern};
+use std::collections::BTreeMap;
 
 pub(super) fn canonical_iri(value: &str) -> String {
     if let Some(rest) = value.strip_prefix(ENTITY_NS)
