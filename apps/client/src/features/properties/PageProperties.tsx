@@ -1,13 +1,11 @@
-import { documentTitle } from "../../core-port/snapshot";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { PageSnapshot, PropertyField, PropertyValue } from "../../core-port/snapshot";
 import type { SessionState } from "../../core-port/session";
-import { findPage, isDeleted, pageTitle } from "../../core-port/snapshot";
 import { isGenericProperty } from "../../entities/properties";
 import { useI18n } from "../../i18n";
 import { useCommands } from "../commands/context";
 import { useSessionSelector } from "../shell/session-context";
-import { propertyDisplayName, propertyGlyph } from "./property-display";
+import { pageValueLabel, propertyDisplayName, propertyGlyph } from "./property-display";
 import { PropertyPicker } from "./PropertyPicker";
 import { elementAnchor, type Anchor } from "@/ui/anchored";
 import { currentFocusOwner } from "@/ui/overlay-focus";
@@ -150,13 +148,7 @@ function describe(
   message: ReturnType<typeof useI18n>["message"],
 ): string {
   if (value.type === "checkbox") return value.value ? message("common.yes") : message("common.no");
-  if (value.type === "page") {
-    const target = findPage(state.snapshot, value.value);
-    if (!target) return documentTitle(state.snapshot, value.value);
-    return isDeleted(target)
-      ? message("properties.deleted", { name: pageTitle(target) })
-      : pageTitle(target);
-  }
+  if (value.type === "page") return pageValueLabel(state.snapshot, value.value, message);
   return String(value.value);
 }
 

@@ -1,11 +1,10 @@
 import { useId, useState } from "react";
 import { ChevronDownIcon, PlusIcon } from "lucide-react";
 import type { PropertyField, PropertyValue, TagSnapshot } from "../../core-port/snapshot";
-import { findPage, isDeleted, pageTitle } from "../../core-port/snapshot";
 import { TASK_PRIORITY_KEY, TASK_STATUS_KEY } from "../../entities/tasks";
 import { useI18n } from "../../i18n";
 import { useSessionSelector } from "../shell/session-context";
-import { propertyDisplayName, propertyGlyph } from "../properties/property-display";
+import { pageValueLabel, propertyDisplayName, propertyGlyph } from "../properties/property-display";
 import { priorityLabel, statusLabel } from "../tasks/labels";
 
 export function TagDefaults({
@@ -105,13 +104,7 @@ function useDefaultDescription(): (field: PropertyField) => string {
       return value.value ? message("common.yes") : message("common.no");
     }
     if (value.type === "date") return formatJournalDate(value.value);
-    if (value.type === "page") {
-      const page = findPage(state.snapshot, value.value);
-      if (!page) return value.value;
-      return isDeleted(page)
-        ? message("properties.deleted", { name: pageTitle(page) })
-        : pageTitle(page);
-    }
+    if (value.type === "page") return pageValueLabel(state.snapshot, value.value, message);
     if (key === TASK_STATUS_KEY) return statusLabel(String(value.value), message);
     if (key === TASK_PRIORITY_KEY) return priorityLabel(String(value.value), message);
     return String(value.value);

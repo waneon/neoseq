@@ -20,7 +20,8 @@ import {
   SquareCheckIcon,
   TypeIcon,
 } from "lucide-react";
-import type { PropertyValueType } from "../../core-port/snapshot";
+import type { GraphSnapshot, PropertyValueType } from "../../core-port/snapshot";
+import { documentTitle, findPage, isDeleted, pageTitle } from "../../core-port/snapshot";
 import {
   TASK_DEADLINE_KEY,
   TASK_DEADLINE_TIME_KEY,
@@ -122,4 +123,26 @@ export function storageKeyForQuery(query: string): string {
     .replace(/[^a-z0-9]+/gu, "-")
     .replace(/^-+|-+$/gu, "");
   return `${USER_PREFIX}${slug || trimmed}`;
+}
+
+/**
+ * How a page-valued property names the page it points at: its title, marked when
+ * the page is deleted. A page the snapshot has not loaded still has a title in
+ * the directory, so the raw id is only the last resort.
+ */
+export function pageValueLabel(
+  snapshot: GraphSnapshot,
+  pageId: string,
+  message: MessageFunction,
+): string {
+  const page = findPage(snapshot, pageId);
+  if (!page) {
+    const entry = snapshot.page_directory?.find((item) => item.id === pageId);
+    return entry?.deleted
+      ? message("properties.deleted", { name: entry.title })
+      : documentTitle(snapshot, pageId);
+  }
+  return isDeleted(page)
+    ? message("properties.deleted", { name: pageTitle(page) })
+    : pageTitle(page);
 }
