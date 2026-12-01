@@ -1,5 +1,6 @@
 //! One open graph's derived RDF index and its lifecycle.
 
+pub(crate) mod catalog;
 mod maintenance;
 pub(crate) mod postings;
 pub(crate) mod store;

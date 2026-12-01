@@ -3,6 +3,7 @@
 use crate::accel::{inject_values, select_top_k_candidates, simple_core, top_k_parts};
 use crate::index::store::snapshot_fingerprint;
 use crate::index::text::TextIndex;
+use crate::plan::{PlanOperator, SubjectVocabulary};
 use crate::vocab::named;
 use crate::*;
 use domain::{
@@ -791,6 +792,7 @@ fn built_request(plan: BuiltQueryPlan) -> AuthoredQueryRequest {
     AuthoredQueryRequest::Built {
         plan,
         today: LocalDate::new("2026-08-18").unwrap(),
+        order_fields: None,
         budget: QueryBudget::default(),
     }
 }
@@ -1468,4 +1470,267 @@ fn budget_limits_fail_before_returning_partial_rows() {
     let mut rows = request("SELECT ?s ?p ?o WHERE { ?s ?p ?o }");
     rows.budget.max_rows = 1;
     assert!(matches!(index.execute(rows), Err(QueryError::RowBudget)));
+}
+
+fn catalog(index: &GraphIndex) -> (Vec<CatalogProperty>, Vec<SubjectVocabulary>) {
+    let QueryResult::Catalog {
+        properties,
+        vocabulary,
+        ..
+    } = index
+        .execute_authored(AuthoredQueryRequest::Catalog)
+        .unwrap()
+    else {
+        panic!("expected a catalog")
+    };
+    (properties, vocabulary)
+}
+
+fn stored(properties: &[CatalogProperty], key: &str) -> Vec<(StoredType, usize)> {
+    properties
+        .iter()
+        .find(|property| property.key == key)
+        .map(|property| {
+            property
+                .types
+                .iter()
+                .map(|count| (count.value_type, count.count))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The catalog describes every stored key, typed by its values, and follows
+/// incremental deltas the way the postings it lives beside do.
+#[test]
+fn catalog_lists_every_stored_key_with_its_types_and_follows_deltas() {
+    let mut source = snapshot();
+    let mut index = GraphIndex::new(&source).unwrap();
+    let (properties, vocabulary) = catalog(&index);
+    assert_eq!(stored(&properties, "user.count"), [(StoredType::Number, 1)]);
+    assert_eq!(stored(&properties, "user.alias"), [(StoredType::String, 2)]);
+    assert_eq!(stored(&properties, "user.link"), [(StoredType::Page, 1)]);
+    // A present, empty field is a key without a type.
+    assert!(
+        properties
+            .iter()
+            .any(|property| property.key == "user.empty")
+    );
+    assert!(stored(&properties, "user.empty").is_empty());
+    // A tag default is a stored value of its key.
+    assert_eq!(
+        stored(&properties, "builtin.task-priority"),
+        [(StoredType::String, 1)]
+    );
+
+    let block = vocabulary
+        .iter()
+        .find(|subject| subject.subject == PlanSubject::Block)
+        .unwrap();
+    let count = block
+        .fields
+        .iter()
+        .find(|field| {
+            field.field
+                == PlanField::Property {
+                    key: "user.count".into(),
+                }
+        })
+        .unwrap();
+    assert_eq!(count.semantics.value, plan::ValueKind::Number);
+    assert_eq!(count.semantics.typing, plan::FieldTyping::Stored);
+    assert!(count.semantics.operators.contains(&PlanOperator::Lt));
+    assert!(!count.semantics.operators.contains(&PlanOperator::Contains));
+    // Every registry scalar is offered even before the graph stores one.
+    assert!(block.fields.iter().any(|field| field.field
+        == PlanField::Property {
+            key: "builtin.task-repeat".into()
+        }));
+    assert!(!block.fields.iter().any(|field| field.field
+        == PlanField::Property {
+            key: "builtin.query".into()
+        }));
+
+    // Mixed types resolve to the type most values carry, not the first seen.
+    for (index, value) in ["a", "b"].into_iter().enumerate() {
+        let mut extra = source.pages[0].blocks[0].clone();
+        extra.id = BlockId::new(format!("extra-{index}")).unwrap();
+        extra.properties = bag([single("user.count", PropertyValue::String(value.into()))]);
+        source.pages[0].blocks.push(extra);
+    }
+    index
+        .apply_delta(IndexDelta::new(
+            snapshot_fingerprint(&source).unwrap(),
+            [IndexChange::Upsert(IndexUnit::Page(
+                source.pages[0].clone(),
+            ))],
+        ))
+        .unwrap();
+    let (properties, vocabulary) = catalog(&index);
+    assert_eq!(
+        stored(&properties, "user.count"),
+        [(StoredType::String, 2), (StoredType::Number, 1)]
+    );
+    let count = vocabulary[0]
+        .fields
+        .iter()
+        .find(|field| {
+            field.field
+                == PlanField::Property {
+                    key: "user.count".into(),
+                }
+        })
+        .unwrap();
+    assert_eq!(count.semantics.value, plan::ValueKind::Text);
+
+    let page_id = source.pages.remove(0).id;
+    index
+        .apply_delta(IndexDelta::new(
+            snapshot_fingerprint(&source).unwrap(),
+            [IndexChange::Remove(IndexUnitId::Page(page_id))],
+        ))
+        .unwrap();
+    let (properties, _) = catalog(&index);
+    assert!(stored(&properties, "user.count").is_empty());
+    assert!(
+        !properties
+            .iter()
+            .any(|property| property.key == "user.empty")
+    );
+}
+
+/// A built column says how its values are typed and ordered, decided by the
+/// same semantics the builder offers, so a client never infers a type.
+#[test]
+fn built_columns_carry_the_semantics_of_their_source() {
+    let index = GraphIndex::new(&snapshot()).unwrap();
+    let mut plan = built_plan(serde_json::json!([
+        {"id": "text", "source": {"kind": "content"}},
+        {"id": "deadline", "source": {"kind": "property", "key": "builtin.task-deadline"}}
+    ]));
+    plan.subject = PlanSubject::Block;
+    let QueryResult::Built { columns, .. } = index.execute_authored(built_request(plan)).unwrap()
+    else {
+        panic!("expected built result")
+    };
+    assert_eq!(columns[0].semantics.order.kind, plan::OrderKind::Text);
+    assert_eq!(
+        columns[0].semantics.editable,
+        Some(plan::EditTarget::Content)
+    );
+    assert_eq!(columns[1].semantics.order.kind, plan::OrderKind::Date);
+    assert!(columns[1].time_column.is_some());
+
+    let page = page_plan(
+        serde_json::json!([{"id": "count", "source": {"kind": "property", "key": "user.count"}}]),
+        serde_json::json!([]),
+    );
+    let QueryResult::Built { columns, .. } = index.execute_authored(built_request(page)).unwrap()
+    else {
+        panic!("expected built result")
+    };
+    assert_eq!(columns[0].semantics.order.kind, plan::OrderKind::Number);
+    // Only a block's own fields are result cells a reader edits.
+    assert_eq!(columns[0].semantics.editable, None);
+}
+
+/// A list orders by any condition field, read from the same index revision as
+/// the rows. `ancestor` is the page or tag above the block, as a condition on
+/// it compares, and content is the projected text rather than raw Markdown.
+#[test]
+fn order_fields_project_condition_fields_beside_the_columns() {
+    let mut source = snapshot();
+    let mut child = source.pages[0].blocks[0].clone();
+    child.id = BlockId::new("child").unwrap();
+    child.properties = bag([
+        single(
+            "builtin.task-deadline",
+            PropertyValue::Date(LocalDate::new("2026-08-07").unwrap()),
+        ),
+        single(
+            "builtin.task-deadline-time",
+            PropertyValue::String("08:00".into()),
+        ),
+    ]);
+    source.pages[0].blocks[0].children.push(child);
+    let mut tagged = child_of_tag();
+    tagged.id = BlockId::new("tag-note").unwrap();
+    source.tags[0].blocks.push(tagged);
+    let index = GraphIndex::new(&source).unwrap();
+
+    let mut request = built_request(built_plan(
+        serde_json::json!([{"id": "text", "source": {"kind": "content"}}]),
+    ));
+    let AuthoredQueryRequest::Built { order_fields, .. } = &mut request else {
+        unreachable!()
+    };
+    *order_fields = Some(vec![
+        PlanField::Ancestor,
+        PlanField::Property {
+            key: "builtin.task-deadline".into(),
+        },
+        PlanField::Content,
+    ]);
+    let QueryResult::Built { fields, rows, .. } = index.execute_authored(request).unwrap() else {
+        panic!("expected built result")
+    };
+    let fields = fields.unwrap();
+    assert_eq!(
+        fields
+            .iter()
+            .map(|field| field.id.as_str())
+            .collect::<Vec<_>>(),
+        ["ancestor", "property:builtin.task-deadline", "content"]
+    );
+    let deadline = &fields[1];
+    assert_eq!(deadline.semantics.order.kind, plan::OrderKind::Date);
+    let time_field = deadline.time_field.as_deref().unwrap();
+
+    let row = |id: &str| {
+        rows.iter()
+            .find(|row| matches!(&row.subject, QueryEntityRef::Block { id: block, .. } if block == id))
+            .unwrap()
+            .fields
+            .as_ref()
+            .unwrap()
+    };
+    let document = |terms: &[RdfTerm]| match terms {
+        [
+            RdfTerm::Iri {
+                entity: Some(entity),
+                ..
+            },
+        ] => entity.clone(),
+        other => panic!("expected one document, got {other:?}"),
+    };
+    assert_eq!(
+        document(&row("child")["ancestor"]),
+        QueryEntityRef::Page { id: "today".into() }
+    );
+    assert_eq!(
+        document(&row("tag-note")["ancestor"]),
+        QueryEntityRef::Tag {
+            id: "project".into()
+        }
+    );
+    assert!(
+        matches!(&row("child")[time_field][..], [RdfTerm::Literal { value, .. }] if value == "08:00")
+    );
+    assert!(
+        matches!(&row("todo-1")["content"][..], [RdfTerm::Literal { value, .. }] if value == "Ship the Query Engine")
+    );
+}
+
+fn child_of_tag() -> BlockSnapshot {
+    BlockSnapshot {
+        id: BlockId::new("tag-note").unwrap(),
+        markdown: "Notes about this tag".into(),
+        content: vec![domain::InlineContent::Markdown {
+            value: "Notes about this tag".into(),
+        }],
+        page_references: vec![],
+        properties: PropertyBag::new(),
+        tags: vec![],
+        children: vec![],
+    }
 }

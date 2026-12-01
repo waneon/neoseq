@@ -5,6 +5,7 @@ use crate::api::{index_error, term_error};
 use crate::entity_identity;
 use crate::index::GraphIndex;
 use crate::index::text::{has_attached_symbol, normalize_text};
+use crate::plan::semantics::vocabulary;
 use crate::sandbox::{resolve_text_needle, validate_query};
 use crate::vocab::{ENTITY_NS, MATCHES_TEXT, QUERY_LANGUAGE};
 use crate::{
@@ -73,6 +74,7 @@ impl GraphIndex {
             AuthoredQueryRequest::Built {
                 plan,
                 today,
+                order_fields,
                 budget,
             } => {
                 let budget = budget.bounded();
@@ -87,7 +89,16 @@ impl GraphIndex {
                     bindings: BTreeMap::new(),
                     budget: budget.clone(),
                 })?;
-                self.project_built(&plan, result, &budget)
+                self.project_built(&plan, &order_fields.unwrap_or_default(), result, &budget)
+            }
+            AuthoredQueryRequest::Catalog => {
+                let catalog = &self.property_index.catalog;
+                Ok(QueryResult::Catalog {
+                    properties: catalog.properties(),
+                    vocabulary: vocabulary(catalog),
+                    revision: self.revision,
+                    frontier: self.frontier.clone(),
+                })
             }
             AuthoredQueryRequest::RawSparql {
                 language,

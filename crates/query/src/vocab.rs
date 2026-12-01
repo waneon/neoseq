@@ -5,7 +5,7 @@ use crate::api::term_error;
 use domain::GraphId;
 use oxigraph::model::NamedNode;
 
-pub const QUERY_LANGUAGE: &str = "sparql-1.1/neoseq-v1";
+pub use domain::QUERY_LANGUAGE;
 
 pub const NEO_NS: &str = "urn:neoseq:vocab:v1:";
 pub const PROPERTY_NS: &str = "urn:neoseq:property:";
@@ -38,6 +38,27 @@ pub(crate) fn encode_component(value: &str) -> String {
         }
     }
     encoded
+}
+
+/// The inverse of [`encode_component`]. Malformed escapes stay as written.
+pub(crate) fn decode_component(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let escaped = (bytes[index] == b'%')
+            .then(|| value.get(index + 1..index + 3))
+            .flatten()
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        if let Some(byte) = escaped {
+            decoded.push(byte);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 pub(crate) fn named(value: &str) -> Result<NamedNode, QueryError> {

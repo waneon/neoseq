@@ -4,7 +4,12 @@ export type Ack = { history_epoch: number,
  * The acknowledged update's content identity.
  */
 message_id: ContentId, server_cursor: number, };
-export type AuthoredQueryRequest = { "kind": "built", plan: BuiltQueryPlan, today: LocalDate, } | { "kind": "raw_sparql", language: string, source: string, bindings?: { [key in string]: RdfTerm }, };
+export type AuthoredQueryRequest = { "kind": "built", plan: BuiltQueryPlan, today: LocalDate, 
+/**
+ * Fields to project for ordering. They read the selected entities and
+ * never change which entities the plan selects.
+ */
+order_fields?: Array<PlanField>, } | { "kind": "catalog" } | { "kind": "raw_sparql", language: string, source: string, bindings?: { [key in string]: RdfTerm }, };
 export type BlockContentSplice = { block_id: BlockId, index: number, delete: number, insert: Array<InlineContent>, };
 export type BlockContentUpdate = { owner: OutlineOwner, block_id: BlockId, content: Array<InlineContent>, markdown: string, page_references: Array<PageReferenceSpan>, properties: PropertyBag, mapping: Array<ContentRangeChange>, };
 export type BlockId = string;
@@ -19,13 +24,31 @@ content: Array<InlineContent>,
  */
 markdown: string, page_references: Array<PageReferenceSpan>, properties: PropertyBag, tags: Array<TagId>, children: Array<BlockSnapshot>, };
 export type BuiltQueryPlan = { version: number, grain: QueryGrain, subject: PlanSubject, where: Extract<PlanNode, { kind: "group" }>, columns: Array<PlanColumn>, limit: number, };
-export type BuiltResultColumn = { id: string, source: PlanColumnSource, label?: string, time_column?: string, 
+export type BuiltResultColumn = { id: string, source: PlanColumnSource, label?: string, 
+/**
+ * How this column's values are typed, ordered, and edited.
+ */
+semantics: FieldSemantics, time_column?: string, 
 /**
  * A moment's task status, which decides whether it still has urgency.
  */
 status_column?: string, };
-export type BuiltResultRow = { subject: QueryEntityRef, values: { [key in string]: Array<RdfTerm> }, };
+export type BuiltResultField = { id: string, field: PlanField, semantics: FieldSemantics, 
+/**
+ * The key in a row's fields that holds a moment's time of day.
+ */
+time_field?: string, };
+export type BuiltResultRow = { subject: QueryEntityRef, values: { [key in string]: Array<RdfTerm> }, 
+/**
+ * Order field values by field id, when the request asked for any.
+ */
+fields?: { [key in string]: Array<RdfTerm> }, };
 export type Cardinality = "single" | "set";
+export type CatalogProperty = { key: string, 
+/**
+ * Most common first.
+ */
+types: Array<StoredTypeCount>, };
 export type Command = { "type": "set_entity_kind", id: PageId, kind: EntityKind, } | { "type": "ensure_page", page_id: PageId, title: string, } | { "type": "ensure_journal", date: LocalDate, } | { "type": "rename_page", page_id: PageId, title: string, } | { "type": "delete_page", page_id: PageId, } | { "type": "restore_page", page_id: PageId, } | { "type": "ensure_tag", tag_id: TagId, name: string, } | { "type": "rename_tag", tag_id: TagId, name: string, } | { "type": "delete_tag", tag_id: TagId, } | { "type": "restore_tag", tag_id: TagId, } | { "type": "insert_block", owner: OutlineOwner, parent: BlockId | null, index: number, markdown: string, } | { "type": "split_block", owner: OutlineOwner, block_id: BlockId, index: number, placement: SplitPlacement, } | { "type": "merge_block_backward", owner: OutlineOwner, block_id: BlockId, 
 /**
  * The block on the line above: the previous sibling or a block on its
@@ -39,6 +62,7 @@ export type ContentId = string;
 export type ContentRangeChange = { index: number, delete: number, insert: number, };
 export type DefaultQueryId = string;
 export type DefaultQuerySnapshot = { id: DefaultQueryId, title: string, position: number, document: PropertyDocument, };
+export type EditTarget = "content" | "property" | "tags";
 export type EntityId = { "kind": "page", id: PageId, } | { "kind": "block", owner: OutlineOwner, id: BlockId, };
 export type EntityKind = "page" | "tag";
 export type ErrorCode = "malformed_frame" | "unsupported_protocol" | "unsupported_schema" | "frame_too_large" | "update_too_large" | "presence_too_large" | "invalid_message" | "invalid_update" | "access_denied" | "membership_revoked" | "rate_limited" | "storage_unavailable" | "graph_limit_exceeded" | "stale_history" | "slow_consumer" | "internal";
@@ -47,6 +71,17 @@ export type ErrorMessage = { code: ErrorCode, recoverable: boolean,
  * Stable, content-free diagnostic suitable for logs and clients.
  */
 diagnostic: string, };
+export type FieldCardinality = "single" | "many";
+export type FieldSemantics = { value: ValueKind, typing: FieldTyping, cardinality: FieldCardinality, 
+/**
+ * The operators a builder offers, in the order it offers them.
+ */
+operators: Array<PlanOperator>, order: OrderSemantics, 
+/**
+ * Declared choices in their stored order.
+ */
+choices: Array<string>, editable?: EditTarget, moment?: MomentCompanions, };
+export type FieldTyping = "declared" | "stored" | "untyped";
 export type GraphChanges = { "kind": "content", blocks: Array<BlockContentUpdate>, } | { "kind": "refresh", outlines: Array<OutlineOwner> | null, blocks: Array<BlockContentUpdate>, summary: boolean, };
 export type GraphConflict = { "kind": "duplicate_entity_name", canonical_name: string, entity_ids: Array<PageId>, } | { "kind": "default_query_overflow", overflow_ids: Array<DefaultQueryId>, } | { "kind": "query_view_overflow", owner: QueryOwner, overflow_ids: Array<QueryViewId>, } | { "kind": "query_default_view_unavailable", owner: QueryOwner, requested_view_id: QueryViewId, fallback_view_id: QueryViewId, } | { "kind": "text_limit_exceeded", target: TextTarget, actual_bytes: number, limit: number, };
 export type GraphId = string;
@@ -89,6 +124,22 @@ export type InlineContent = { "type": "markdown", value: string, } | { "type": "
 export type LocalDate = string;
 export type MarkdownSplice = { block_id: BlockId, index: number, delete: number, insert: string, };
 export type Message = { "Hello": Hello } | { "Welcome": Welcome } | { "Update": Update } | { "Ack": Ack } | { "Presence": Presence } | { "Error": ErrorMessage } | { "ResyncRequired": ResyncRequired } | { "Heartbeat": { nonce: number, } };
+export type MissingOrder = "last" | "lowest";
+export type MomentCompanions = { 
+/**
+ * The `HH:MM` time of day that refines the date.
+ */
+time: string, 
+/**
+ * The task status that decides whether the moment still has urgency.
+ */
+status: string, };
+export type OrderKind = "ranked" | "number" | "date" | "boolean" | "text" | "entity_label";
+export type OrderSemantics = { kind: OrderKind, 
+/**
+ * The ranked domain, lowest first. Empty unless `kind` is ranked.
+ */
+values: Array<string>, missing: MissingOrder, };
 export type OutlineFragment = { kind: string, version: number, source_graph_id: GraphId, items: Array<OutlineFragmentItem>, tags: Array<OutlineFragmentTag>, pages: Array<OutlineFragmentPage>, };
 export type OutlineFragmentItem = { depth: number, markdown: string, page_references: Array<PageReferenceSpan>, properties: PropertyBag, tags: Array<TagId>, };
 export type OutlineFragmentPage = { id: PageId, title: string, journal_date: LocalDate | null, };
@@ -142,7 +193,15 @@ export type QueryEntityRef = { "kind": "page", id: string, } | { "kind": "block"
 export type QueryGrain = "entity";
 export type QueryOwner = { "kind": "page", id: PageId, } | { "kind": "block", owner: OutlineOwner, id: BlockId, } | { "kind": "tag", tag_id: TagId, } | { "kind": "graph_default", default_query_id: DefaultQueryId, };
 export type QueryPlan = { version: number, payload: string, };
-export type QueryResult = { "kind": "built", subject: PlanSubject, columns: Array<BuiltResultColumn>, rows: Array<BuiltResultRow>, revision: number, frontier: string, } | { "kind": "select", variables: Array<string>, rows: Array<{ [key in string]: RdfTerm }>, revision: number, frontier: string, } | { "kind": "ask", value: boolean, revision: number, frontier: string, };
+export type QueryResult = { "kind": "built", subject: PlanSubject, columns: Array<BuiltResultColumn>, 
+/**
+ * The order fields the request asked for, in its order.
+ */
+fields?: Array<BuiltResultField>, rows: Array<BuiltResultRow>, revision: number, frontier: string, } | { "kind": "select", variables: Array<string>, rows: Array<{ [key in string]: RdfTerm }>, revision: number, frontier: string, } | { "kind": "ask", value: boolean, revision: number, frontier: string, } | { "kind": "catalog", 
+/**
+ * Every stored property key with the types its values have.
+ */
+properties: Array<CatalogProperty>, vocabulary: Array<SubjectVocabulary>, revision: number, frontier: string, };
 export type QueryView = { id: QueryViewId, name: string, definition: QueryDefinition, kind: QueryViewKind, position: number, columns: Array<QueryViewColumn>, options: QueryViewOptions, };
 export type QueryViewColumn = { variable: string, hidden: boolean, width: number | null, };
 export type QueryViewFieldSort = { 
@@ -185,6 +244,9 @@ export type RdfTerm = { "kind": "iri", value: string, entity?: QueryEntityRef, }
 export type RelativeDateUnit = "day" | "week" | "month";
 export type ResyncRequired = { code: ErrorCode, server_cursor: number, history_epoch: number, diagnostic: string, };
 export type SplitPlacement = "before" | "after" | "first_child";
+export type StoredType = "string" | "number" | "checkbox" | "date" | "page";
+export type StoredTypeCount = { type: StoredType, count: number, };
+export type SubjectVocabulary = { subject: PlanSubject, fields: Array<VocabularyField>, columns: Array<VocabularyColumn>, };
 export type TagId = string;
 export type TagSnapshot = { id: TagId, name: string, properties: PropertyBag, defaults: PropertyBag, blocks: Array<BlockSnapshot>, };
 export type TagSummary = { id: TagId, name: string, properties: PropertyBag, defaults: PropertyBag, };
@@ -194,5 +256,8 @@ export type Update = { history_epoch: number,
  * Content-addressed transport identity; must match `bytes`.
  */
 message_id: ContentId, base_version_vector: Array<number>, bytes: Array<number>, };
+export type ValueKind = "text" | "choice" | "number" | "integer" | "boolean" | "date" | "page" | "tag" | "entity";
+export type VocabularyColumn = { source: PlanColumnSource, semantics: FieldSemantics, };
+export type VocabularyField = { field: PlanField, semantics: FieldSemantics, };
 export type Welcome = { history_epoch: number, server_version_vector: Array<number>, payload: WelcomePayload, };
 export type WelcomePayload = { "delta": { update: Array<number>, } } | { "merge_download": Record<symbol, never> } | { "replace_inline": { checkpoint: Array<number>, } } | { "replace_download": Record<symbol, never> };

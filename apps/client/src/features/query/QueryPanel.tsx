@@ -76,7 +76,13 @@ import { QueryGenericListView, QueryListView } from "./QueryListView";
 import { QuerySortControl, type SortControlEntry } from "./QuerySortControl";
 import { QueryTableView } from "./QueryTableView";
 import { QueryViewTabs } from "./QueryViewTabs";
-import { resultViewRows, type CellContext, type ResultColumn, type ResultViewRow } from "./cells";
+import {
+  resultViewRows,
+  type CellContext,
+  type ResultColumn,
+  type ResultViewRow,
+  type RowsResult,
+} from "./cells";
 import { QueryEditPortals, useQueryResultEditor } from "./edit";
 import { useQueryAnswer } from "./execution";
 import { answerLabel, columnLabel, fieldLabel } from "./labels";
@@ -404,7 +410,7 @@ function QueryPanelSurface({
     PLAN_SAVE_DEBOUNCE_MS,
   );
 
-  const select = result && result.kind !== "ask" ? result : null;
+  const select = result && (result.kind === "built" || result.kind === "select") ? result : null;
   // Stable across edits that do not change a property's type.
   const typesKey = JSON.stringify([...graphPropertyTypes(state.snapshot)]);
   const propertyTypes = useMemo<PropertyTypes>(() => new Map(JSON.parse(typesKey)), [typesKey]);
@@ -1374,7 +1380,7 @@ function answerDescriptor(result: QueryResult | null): string {
 }
 
 export function resultColumns(
-  select: Exclude<QueryResult, { kind: "ask" }>,
+  select: RowsResult,
   view: QueryView,
   message: ReturnType<typeof useI18n>["message"],
   types?: PropertyTypes,

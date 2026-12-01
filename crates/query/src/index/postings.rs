@@ -1,5 +1,6 @@
 //! Exact, presence, and ordered property postings for candidate selection.
 
+use super::catalog::PropertyCatalog;
 use super::text::TextIndex;
 use crate::vocab::{NEO_CONTENT, NEO_NAME};
 use oxigraph::model::{NamedNodeRef, Term, Triple, vocab::xsd};
@@ -86,11 +87,13 @@ pub(crate) struct PropertyIndex {
     exact: HashMap<(String, Term), RoaringBitmap>,
     ordered: HashMap<String, BTreeMap<OrderedValue, RoaringBitmap>>,
     classes: HashMap<String, ValueClasses>,
+    pub(crate) catalog: PropertyCatalog,
 }
 
 impl PropertyIndex {
     pub(crate) fn insert_subject(&mut self, id: u32, triples: &HashSet<Triple>) {
         for triple in triples {
+            self.catalog.record(triple, true);
             let predicate = triple.predicate.as_str();
             if !indexed_predicate(predicate) {
                 continue;
@@ -123,6 +126,7 @@ impl PropertyIndex {
 
     pub(crate) fn remove_subject(&mut self, id: u32, triples: &HashSet<Triple>) {
         for triple in triples {
+            self.catalog.record(triple, false);
             let predicate = triple.predicate.as_str();
             if !indexed_predicate(predicate) {
                 continue;

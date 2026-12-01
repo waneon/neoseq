@@ -1,9 +1,8 @@
 //! The versioned plan shape crossing CorePort and its structural rules.
 
 use super::invalid_plan;
-use super::semantics::{
-    FieldType, field_type, graph_value_fits, operators_for, value_matches_field,
-};
+use super::semantics::{FieldSemantics, column_semantics, field_semantics};
+use crate::index::catalog::PropertyCatalog;
 use crate::{QueryBudget, QueryError, RdfTerm};
 use domain::{
     LocalDate, PLAN_ANY_OF_MAX, PLAN_LIMIT_MAX, PLAN_MAX_CONDITIONS, PLAN_MAX_DEPTH, PropertyKey,
@@ -217,6 +216,8 @@ pub struct BuiltResultColumn {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typescript", ts(optional))]
     pub label: Option<String>,
+    /// How this column's values are typed, ordered, and edited.
+    pub semantics: FieldSemantics,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typescript", ts(optional))]
     pub time_column: Option<String>,
@@ -224,6 +225,21 @@ pub struct BuiltResultColumn {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "typescript", ts(optional))]
     pub status_column: Option<String>,
+}
+
+/// A condition field projected beside the columns so a renderer can order by
+/// it. It is keyed by its field id (`content`, `property:<key>`), never by a
+/// column, so a list orders by the builder's whole field vocabulary.
+#[cfg_attr(feature = "typescript", derive(ts_rs::TS))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuiltResultField {
+    pub id: String,
+    pub field: PlanField,
+    pub semantics: FieldSemantics,
+    /// The key in a row's fields that holds a moment's time of day.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typescript", ts(optional))]
+    pub time_field: Option<String>,
 }
 
 /// The authored query crossing CorePort.
@@ -237,11 +253,19 @@ pub enum AuthoredQueryRequest {
     Built {
         plan: BuiltQueryPlan,
         today: LocalDate,
+        /// Fields to project for ordering. They read the selected entities and
+        /// never change which entities the plan selects.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "typescript", ts(optional))]
+        order_fields: Option<Vec<PlanField>>,
         // A resource limit the host sets; the client does not choose it.
         #[serde(default)]
         #[cfg_attr(feature = "typescript", ts(skip))]
         budget: QueryBudget,
     },
+    /// Asks the index for its property catalog and the builder vocabulary it
+    /// implies: every field each subject has and what it means.
+    Catalog,
     RawSparql {
         language: String,
         source: String,
@@ -317,17 +341,9 @@ fn validate_node(
             if *conditions > PLAN_MAX_CONDITIONS {
                 return Err(invalid_plan("plan has too many conditions"));
             }
-            validate_field(subject, field)?;
-            if !operators_for(field).contains(op) {
+            let semantics = validate_field(subject, field)?;
+            if !semantics.accepts(*op) {
                 return Err(invalid_plan("operator is not valid for its field"));
-            }
-            if field_type(field) == FieldType::Graph
-                && [value, value2]
-                    .into_iter()
-                    .flatten()
-                    .any(|value| !graph_value_fits(*op, value))
-            {
-                return Err(invalid_plan("value type is not valid for its operator"));
             }
             let takes_value = !matches!(
                 op,
@@ -356,12 +372,10 @@ fn validate_node(
             if matches!(value2, Some(PlanValue::List { .. })) {
                 return Err(invalid_plan("a range bound must be a scalar"));
             }
-            if value
-                .as_ref()
-                .is_some_and(|value| !value_matches_field(field, value))
-                || value2
-                    .as_ref()
-                    .is_some_and(|value| !value_matches_field(field, value))
+            if [value, value2]
+                .into_iter()
+                .flatten()
+                .any(|value| !semantics.accepts_value(*op, value))
             {
                 return Err(invalid_plan("value type is not valid for its field"));
             }
@@ -398,53 +412,26 @@ fn invalid_scalar(value: &PlanValue) -> bool {
     }
 }
 
-fn validate_field(subject: PlanSubject, field: &PlanField) -> Result<(), QueryError> {
-    let valid = match subject {
-        PlanSubject::Block => true,
-        PlanSubject::Page => matches!(
-            field,
-            PlanField::Content | PlanField::Property { .. } | PlanField::Tag
-        ),
-        PlanSubject::Tag => matches!(field, PlanField::Content | PlanField::Property { .. }),
-    };
-    if !valid {
-        return Err(invalid_plan("field is not available for the plan subject"));
-    }
+/// A plan's meaning never depends on what the graph stores, so validation asks
+/// the field's semantics without a catalog.
+fn validate_field(subject: PlanSubject, field: &PlanField) -> Result<FieldSemantics, QueryError> {
     if let PlanField::Property { key } = field {
         PropertyKey::new(key.clone()).map_err(|error| invalid_plan(error.to_string()))?;
     }
-    Ok(())
+    field_semantics(subject, field, PropertyCatalog::none())
+        .ok_or_else(|| invalid_plan("field is not available for the plan subject"))
 }
 
 fn validate_column_source(
     subject: PlanSubject,
     source: &PlanColumnSource,
 ) -> Result<(), QueryError> {
-    let valid = match subject {
-        PlanSubject::Block => true,
-        PlanSubject::Page => matches!(
-            source,
-            PlanColumnSource::Subject
-                | PlanColumnSource::Content
-                | PlanColumnSource::Property { .. }
-                | PlanColumnSource::Tags
-        ),
-        PlanSubject::Tag => matches!(
-            source,
-            PlanColumnSource::Subject
-                | PlanColumnSource::Content
-                | PlanColumnSource::Property { .. }
-        ),
-    };
-    if !valid {
-        return Err(invalid_plan(
-            "column source is not available for the plan subject",
-        ));
-    }
     if let PlanColumnSource::Property { key } = source {
         PropertyKey::new(key.clone()).map_err(|error| invalid_plan(error.to_string()))?;
     }
-    Ok(())
+    column_semantics(subject, source, PropertyCatalog::none())
+        .map(|_| ())
+        .ok_or_else(|| invalid_plan("column source is not available for the plan subject"))
 }
 
 #[cfg(test)]

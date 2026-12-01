@@ -15,12 +15,16 @@ pub use domain::{
     PLAN_ANY_OF_MAX, PLAN_LIMIT_MAX, PLAN_MAX_CONDITIONS, PLAN_MAX_DEPTH, QUERY_PLAN_VERSION,
 };
 pub use grammar::{
-    AuthoredQueryRequest, BuiltQueryPlan, BuiltResultColumn, PlanColumn, PlanColumnSource,
-    PlanField, PlanLimit, PlanMatch, PlanNode, PlanOperator, PlanRelativeDate, PlanSubject,
-    PlanValue, QueryGrain, RelativeDateUnit,
+    AuthoredQueryRequest, BuiltQueryPlan, BuiltResultColumn, BuiltResultField, PlanColumn,
+    PlanColumnSource, PlanField, PlanLimit, PlanMatch, PlanNode, PlanOperator, PlanRelativeDate,
+    PlanSubject, PlanValue, QueryGrain, RelativeDateUnit,
 };
 pub(crate) use lower::SUBJECT_VARIABLE;
 pub use lower::derive_plan_source;
+pub use semantics::{
+    EditTarget, FieldCardinality, FieldSemantics, FieldTyping, MissingOrder, MomentCompanions,
+    OrderKind, OrderSemantics, SubjectVocabulary, ValueKind, VocabularyColumn, VocabularyField,
+};
 
 pub const DERIVED_SOURCE_PROVENANCE: &str = domain::QUERY_PLAN_SOURCE_PROVENANCE;
 

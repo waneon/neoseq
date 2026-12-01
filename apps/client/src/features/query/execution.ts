@@ -296,7 +296,7 @@ export function useQueryAnswer(
   // A blank source is a query nobody has written yet, not a parse failure — it
   // stays quietly at "not run" instead of opening on an error.
   const executable =
-    request !== null && (request.kind === "built" || request.source.trim().length > 0);
+    request !== null && (request.kind !== "raw_sparql" || request.source.trim().length > 0);
 
   const snapshot = useQueryExecution(store, key, signature, revision);
   const run = useCallback(

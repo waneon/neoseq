@@ -1,6 +1,8 @@
 //! The public request, result, and error types of the query boundary.
 
-use crate::plan::BuiltResultColumn;
+use crate::index::catalog::CatalogProperty;
+use crate::plan::semantics::SubjectVocabulary;
+use crate::plan::{BuiltResultColumn, BuiltResultField};
 use crate::{LogicalQuery, PlanSubject};
 use domain::OutlineOwner;
 use oxigraph::store::StorageError;
@@ -115,6 +117,10 @@ pub enum QueryResult {
     Built {
         subject: PlanSubject,
         columns: Vec<BuiltResultColumn>,
+        /// The order fields the request asked for, in its order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "typescript", ts(optional))]
+        fields: Option<Vec<BuiltResultField>>,
         rows: Vec<BuiltResultRow>,
         revision: u64,
         frontier: String,
@@ -130,6 +136,13 @@ pub enum QueryResult {
         revision: u64,
         frontier: String,
     },
+    Catalog {
+        /// Every stored property key with the types its values have.
+        properties: Vec<CatalogProperty>,
+        vocabulary: Vec<SubjectVocabulary>,
+        revision: u64,
+        frontier: String,
+    },
 }
 
 /// An entity row owns its identity independently of the projected fields.
@@ -139,6 +152,10 @@ pub enum QueryResult {
 pub struct BuiltResultRow {
     pub subject: QueryEntityRef,
     pub values: BTreeMap<String, Vec<RdfTerm>>,
+    /// Order field values by field id, when the request asked for any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "typescript", ts(optional))]
+    pub fields: Option<BTreeMap<String, Vec<RdfTerm>>>,
 }
 
 #[derive(Debug, Error)]

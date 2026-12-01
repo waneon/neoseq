@@ -7,7 +7,8 @@ use super::grammar::{
 };
 use super::invalid_plan;
 use super::project::property_predicate;
-use super::semantics::{FieldType, equals_by_term, field_type};
+use super::semantics::{FieldSemantics, ListMember, field_semantics};
+use crate::index::catalog::PropertyCatalog;
 use crate::vocab::named;
 use crate::{
     LogicalQuery, QueryError,
@@ -264,7 +265,7 @@ impl<'a> PlanCompiler<'a> {
             ));
         }
 
-        if matches!(op, PlanOperator::Equals) && equals_by_term(field, value) {
+        if matches!(op, PlanOperator::Equals) && self.semantics(field)?.equals_by_term(value) {
             let object = self.scalar_term(value)?;
             let relation = relation(self.subject_variable.clone(), predicate, object);
             return Ok((join(base, relation), true));
@@ -361,29 +362,25 @@ impl<'a> PlanCompiler<'a> {
         field: &PlanField,
         member: &str,
     ) -> Result<Vec<Expression>, QueryError> {
-        let text = PlanValue::Text {
-            value: member.to_owned(),
-        };
-        let value = match field_type(field) {
-            // An untyped list names either text or a page.
-            FieldType::Graph => {
-                let page = PlanValue::Page {
-                    value: member.to_owned(),
-                };
-                return Ok(vec![
-                    self.scalar_expression(&text)?,
-                    self.scalar_expression(&page)?,
-                ]);
-            }
-            FieldType::Page => PlanValue::Page {
-                value: member.to_owned(),
-            },
-            FieldType::Tag => PlanValue::Tag {
-                value: member.to_owned(),
-            },
-            _ => text,
-        };
-        Ok(vec![self.scalar_expression(&value)?])
+        self.semantics(field)?
+            .list_members()
+            .iter()
+            .map(|kind| {
+                let value = member.to_owned();
+                self.scalar_expression(&match kind {
+                    ListMember::Text => PlanValue::Text { value },
+                    ListMember::Page => PlanValue::Page { value },
+                    ListMember::Tag => PlanValue::Tag { value },
+                })
+            })
+            .collect()
+    }
+
+    /// Lowering reads the same semantics validation accepted, without a
+    /// catalog, so the algebra never depends on what the graph stores.
+    fn semantics(&self, field: &PlanField) -> Result<FieldSemantics, QueryError> {
+        field_semantics(self.subject, field, PropertyCatalog::none())
+            .ok_or_else(|| invalid_plan("field is not available for the plan subject"))
     }
 
     fn local(&mut self, prefix: &str) -> Variable {

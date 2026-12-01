@@ -24,13 +24,15 @@ pub use api::{
     BuiltResultRow, LogicalQueryRequest, QueryBudget, QueryEntityRef, QueryError, QueryRequest,
     QueryResult, RdfTerm,
 };
+pub use index::catalog::{CatalogProperty, PropertyCatalog, StoredType, StoredTypeCount};
 pub use index::text::normalize_text;
 pub use index::{GraphIndex, IndexChange, IndexDelta, IndexUnit, IndexUnitId};
 pub use logical::{LogicalQuery, LogicalSelect};
 pub use plan::{
-    AuthoredQueryRequest, BuiltQueryPlan, BuiltResultColumn, DERIVED_SOURCE_PROVENANCE, PlanColumn,
-    PlanColumnSource, PlanField, PlanLimit, PlanMatch, PlanNode, PlanOperator, PlanRelativeDate,
-    PlanSubject, PlanValue, QueryGrain, RelativeDateUnit, derive_plan_source,
+    AuthoredQueryRequest, BuiltQueryPlan, BuiltResultColumn, BuiltResultField,
+    DERIVED_SOURCE_PROVENANCE, FieldSemantics, PlanColumn, PlanColumnSource, PlanField, PlanLimit,
+    PlanMatch, PlanNode, PlanOperator, PlanRelativeDate, PlanSubject, PlanValue, QueryGrain,
+    RelativeDateUnit, derive_plan_source,
 };
 pub use vocab::{
     DEFAULT_PROPERTY_NS, ENTITY_NS, MATCHES_TEXT, NEO_NS, PROPERTY_KEY_NS, PROPERTY_NS,

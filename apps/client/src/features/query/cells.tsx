@@ -37,6 +37,9 @@ import { presentTaskMoment, type TaskMomentDuePresentation } from "../tasks/mome
 import { BlockMarkdown } from "../markdown/BlockMarkdown";
 import { hasMarkdownSyntax } from "../markdown/profile";
 
+/** An answer with rows: a built entity list or a raw SELECT. */
+export type RowsResult = Extract<QueryResult, { kind: "built" | "select" }>;
+
 /** Values preserve cardinality and entity identity through every renderer. */
 export type ResultRow = Record<string, RdfTerm[]>;
 
@@ -100,7 +103,7 @@ export function entityRefKey(entity: QueryEntityRef): string {
 }
 
 /** Stable row ids for both renderers. Duplicate SPARQL solutions get a suffix. */
-export function resultViewRows(result: Exclude<QueryResult, { kind: "ask" }>): ResultViewRow[] {
+export function resultViewRows(result: RowsResult): ResultViewRow[] {
   const occurrences = new Map<string, number>();
   const rows =
     result.kind === "built"
