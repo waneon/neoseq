@@ -133,6 +133,14 @@ Returning from its value editor preserves that draft for amendment. Unknown
 `builtin.*` keys remain visible for forward compatibility but are read-only.
 Moving between stages writes nothing.
 
+The stages and their transitions are pure (`picker-stage`), as are the catalog's
+candidates (`picker-candidates`) and what each verb writes and whether it may
+(`picker-writes`). The picker reads one field and one cardinality for the
+property in hand from the owner's whole bag, so the editor, a committed value, a
+created page reference, and an ensured empty field always agree. One write is in
+flight at a time, and a completion-token prefix rides with the first write
+(`use-property-commit`).
+
 The picker resolves three target kinds: a page, a block, or a tag default. A
 tag-default target uses the same `PropertyOwner` and command family as other
 targets; candidates remain bounded by the `tag_default` placement. The routed
@@ -255,10 +263,14 @@ continuing to issue `add_tag` and `remove_tag` commands — and inline in the
 outline's `#` tag menu; both attach existing tags only. `TagChips` renders as
 a right-aligned cluster on the block's own line: each tag name navigates, and
 an adjacent, separately named remove button detaches membership. The picker
-continues to show tags as remove buttons. `features/tags/TagsView.tsx` owns the tag lifecycle: a card per live
-tag, inline creation (`ensure_tag`), confirmed graph-wide deletion
+continues to show tags as remove buttons. The routed tags directory
+(`features/tags/TagsView.tsx`) owns the tag lifecycle: a row per live tag,
+creation through `NewTagDialog` (`ensure_tag`), confirmed graph-wide deletion
 (`delete_tag`, which detaches every page and block membership), and the picker
-on a tag target for defaults.
+on a tag target for defaults. What its search leaves and the commands its
+filing and ordering gestures send are pure (`tag-directory`); a drag carries
+ids and resolves them against the graph when it lands. Where a dragged or
+nudged item lands is `entities/ordering`, shared with the favourites rail.
 
 The query projection remains a view over the well-known `builtin.query`
 document. The outline's `/` menu and the property picker's Query action create
