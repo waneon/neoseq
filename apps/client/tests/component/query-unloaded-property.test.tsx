@@ -10,9 +10,9 @@ import { activeDefinition, createdBlock, createQuery, mountPage } from "./query-
 
 const ELSEWHERE = { kind: "page", id: "elsewhere" } as const;
 
-// Pinned before the property catalog moved to the index: the builder used to
-// list only properties it found on loaded outlines.
-it.fails("offers a property stored only on a page this session has not loaded", async () => {
+// The builder once listed only properties it found on loaded outlines, so its
+// fields and their comparisons changed with which pages a reader had opened.
+it("offers a property stored only on a page this session has not loaded", async () => {
   const harness = await mountPage();
   await createQuery(harness);
   await harness.settle(async () => {

@@ -1,17 +1,14 @@
+// The one comparator runs the order the core declares, with locale collation.
+
 import { describe, expect, it } from "vitest";
-import type { RdfTerm } from "../../src/generated/core-port";
+import type { OrderSemantics, RdfTerm } from "../../src/generated/core-port";
 import { EMPTY_SNAPSHOT } from "../../src/core-port/snapshot";
-import { TASK_DATE_KEYS, timeKeyFor } from "../../src/entities/tasks";
+import type { CellContext, ResultViewRow } from "../../src/features/query/cells";
 import {
+  compareTerms,
   inferOrderSemantics,
-  orderSemanticsForColumn,
-  orderSemanticsForField,
-} from "../../src/entities/query-ordering";
-import type { CellContext, ResultColumn, ResultViewRow } from "../../src/features/query/cells";
-import {
-  compareResultTerms,
-  orderBlockRows,
-  orderResultRows,
+  orderRows,
+  type SortKey,
 } from "../../src/features/query/ordering";
 
 const XSD = "http://www.w3.org/2001/XMLSchema#";
@@ -20,47 +17,51 @@ const context: CellContext = {
   message: ((key: string) => key) as CellContext["message"],
   formatDate: (value) => value,
   formatTime: (value) => value,
-  compare: new Intl.Collator("ko", {
-    usage: "sort",
-    sensitivity: "base",
-    numeric: true,
-  }).compare,
+  compare: new Intl.Collator("ko", { usage: "sort", sensitivity: "base", numeric: true }).compare,
 };
+
+const order = (kind: OrderSemantics["kind"], extra: Partial<OrderSemantics> = {}) =>
+  ({ kind, values: [], missing: "last", ...extra }) as OrderSemantics;
+// As the core declares them for the registry's two ranked task fields.
+const PRIORITY = order("ranked", { values: ["low", "medium", "high"], missing: "lowest" });
+const STATUS = order("ranked", { values: ["backlog", "todo", "doing", "done", "cancelled"] });
 
 function string(value: string): RdfTerm {
   return { kind: "literal", value, datatype: `${XSD}string` };
 }
 
-function sorted(values: Array<RdfTerm | undefined>, descending = false): Array<string | undefined> {
-  const semantics = orderSemanticsForColumn({
-    source: { kind: "property", key: "builtin.task-priority" },
-  });
-  // Array.prototype.sort special-cases undefined array elements and moves them
-  // to the end without calling the comparator. Real query rows are always
-  // objects whose term may be undefined, so wrap terms to exercise that path.
+function row(key: string, fields: Record<string, RdfTerm[]>): ResultViewRow {
+  return { key, values: {}, fields };
+}
+
+/** Sort keys reading a row's projected order fields. */
+function keys(entries: Record<string, OrderSemantics>, time?: string): Map<string, SortKey> {
+  return new Map(
+    Object.entries(entries).map(([id, ordering]) => [
+      id,
+      {
+        ordering,
+        values: (item: ResultViewRow) => item.fields[id] ?? [],
+        time: time ? (item: ResultViewRow) => item.fields[time]?.[0] : undefined,
+      },
+    ]),
+  );
+}
+
+function sorted(semantics: OrderSemantics, values: Array<RdfTerm | undefined>, descending = false) {
+  // Real rows are objects whose term may be undefined, so wrap terms to keep
+  // Array.prototype.sort from moving undefined itself.
   return values
     .map((term) => ({ term }))
     .sort((left, right) => {
-      const comparison = compareResultTerms(left.term, right.term, semantics, context, descending);
+      const comparison = compareTerms(left.term, right.term, semantics, context, descending);
       return descending ? -comparison : comparison;
     })
     .map(({ term }) => term?.value);
 }
 
-describe("query column ordering", () => {
-  it.each(TASK_DATE_KEYS)("orders %s by date and time in tables and block lists", (key) => {
-    const field = { kind: "property" as const, key };
-    const ordering = orderSemanticsForField(field);
-    const column: ResultColumn = {
-      variable: "moment",
-      label: key,
-      source: field,
-      timeColumn: "clock",
-      ordering,
-      sortable: true,
-      numeric: false,
-      width: null,
-    };
+describe("query ordering", () => {
+  it("orders a moment by date, then its time of day, keeping a missing date last", () => {
     const fixtures = [
       { id: "afternoon", date: "2026-09-06", time: "15:00" },
       { id: "missing", time: "08:00" },
@@ -73,299 +74,121 @@ describe("query column ordering", () => {
       { id: "morning-a", date: "2026-09-06", time: "09:30" },
       { id: "earlier-minute", date: "2026-09-06", time: "09:05" },
     ];
-    const rows: ResultViewRow[] = fixtures.map(({ id, date, time }) => ({
-      key: id,
-      subject: { kind: "block", owner: { kind: "page", id: "home" }, id },
-      values: {
+    const rows = fixtures.map(({ id, date, time }) =>
+      row(id, {
         moment: date ? [{ kind: "literal", value: date, datatype: `${XSD}date` }] : [],
-        clock: time ? [string(time)] : [],
+        "moment:time": time ? [string(time)] : [],
         content: [string(id)],
-      },
-    }));
-    const blockContext: CellContext = {
-      ...context,
-      snapshot: {
-        ...EMPTY_SNAPSHOT,
-        pages: [
-          {
-            id: "home",
-            title: "Home",
-            properties: [],
-            tags: [],
-            blocks: fixtures.map(({ id, date, time }) => ({
-              id,
-              markdown: id,
-              tags: [],
-              children: [],
-              properties: [
-                ...(date
-                  ? [
-                      {
-                        key,
-                        value_type: "date" as const,
-                        cardinality: "single" as const,
-                        values: [{ type: "date" as const, value: date }],
-                      },
-                    ]
-                  : []),
-                ...(time
-                  ? [
-                      {
-                        key: timeKeyFor(key),
-                        value_type: "string" as const,
-                        cardinality: "single" as const,
-                        values: [{ type: "string" as const, value: time }],
-                      },
-                    ]
-                  : []),
-              ],
-            })),
-          },
-        ],
-      },
-    };
-    const contentColumn: ResultColumn = {
-      ...column,
-      variable: "content",
-      source: { kind: "content" },
-      timeColumn: undefined,
-      ordering: { kind: "text" },
-    };
-    for (const descending of [false, true]) {
-      const expected = descending
-        ? [
-            "next-day",
-            "afternoon",
-            "morning-a",
-            "morning-b",
-            "earlier-minute",
-            "midnight",
-            "invalid-time",
-            "no-time",
-            "previous-day",
-            "missing",
-          ]
-        : [
-            "previous-day",
-            "midnight",
-            "earlier-minute",
-            "morning-a",
-            "morning-b",
-            "afternoon",
-            "invalid-time",
-            "no-time",
-            "next-day",
-            "missing",
-          ];
-      expect(
-        orderResultRows(
-          rows,
-          [
-            { variable: "moment", descending },
-            { variable: "content", descending: false },
-          ],
-          [column, contentColumn],
-          context,
-        ).map((row) => row.key),
-      ).toEqual(expected);
-      // List ordering must work without any projected result cells.
-      expect(
-        orderBlockRows(
-          rows.map((row) => ({ ...row, values: {} })),
-          [
-            { field: key, descending },
-            { field: "content", descending: false },
-          ],
-          [
-            { id: key, field, ordering },
-            { id: "content", field: { kind: "content" }, ordering: { kind: "text" } },
-          ],
-          blockContext,
-        ).map((row) => row.key),
-      ).toEqual(expected);
+      }),
+    );
+    const sortKeys = keys({ moment: order("date") }, "moment:time");
+    sortKeys.set("content", keys({ content: order("text") }).get("content")!);
+    const ascending = [
+      "previous-day",
+      "midnight",
+      "earlier-minute",
+      "morning-a",
+      "morning-b",
+      "afternoon",
+      "invalid-time",
+      "no-time",
+      "next-day",
+      "missing",
+    ];
+    const descending = [
+      "next-day",
+      "afternoon",
+      "morning-a",
+      "morning-b",
+      "earlier-minute",
+      "midnight",
+      "invalid-time",
+      "no-time",
+      "previous-day",
+      "missing",
+    ];
+    for (const [down, expected] of [
+      [false, ascending],
+      [true, descending],
+    ] as const) {
+      const terms = [
+        { key: "moment", descending: down },
+        { key: "content", descending: false },
+      ];
+      expect(orderRows(rows, terms, sortKeys, context).map((item) => item.key)).toEqual(expected);
     }
   });
 
-  it("derives ranked choices and typed primitives from column semantics", () => {
-    expect(
-      orderSemanticsForColumn({
-        source: { kind: "property", key: "builtin.task-priority" },
-      }),
-    ).toEqual({
-      kind: "ranked",
-      values: ["low", "medium", "high"],
-      missing: "below",
-    });
-    expect(
-      orderSemanticsForColumn({
-        source: { kind: "property", key: "builtin.task-status" },
-      }),
-    ).toEqual({
-      kind: "ranked",
-      values: ["backlog", "todo", "doing", "done", "cancelled"],
-      missing: "last",
-    });
-    expect(orderSemanticsForColumn({ source: { kind: "sibling_index" } })).toEqual({
-      kind: "number",
-    });
-    expect(orderSemanticsForColumn({ source: { kind: "tags" } })).toEqual({
-      kind: "entity_label",
-    });
-  });
-
-  it("orders stored priority values by rank, independent of Korean labels", () => {
+  it("orders ranked values by rank, independent of their labels", () => {
     const values = [string("high"), string("low"), string("medium")];
-    expect(sorted(values)).toEqual(["low", "medium", "high"]);
-    expect(sorted(values, true)).toEqual(["high", "medium", "low"]);
+    expect(sorted(PRIORITY, values)).toEqual(["low", "medium", "high"]);
+    expect(sorted(PRIORITY, values, true)).toEqual(["high", "medium", "low"]);
   });
 
-  it("orders missing priority below Low while keeping open-choice fallbacks last", () => {
+  it("ranks a missing priority below low while keeping open-choice values last", () => {
     const values = [undefined, string("urgent"), string("high"), string("low")];
-    expect(sorted(values)).toEqual([undefined, "low", "high", "urgent"]);
-    expect(sorted(values, true)).toEqual(["high", "low", undefined, "urgent"]);
+    expect(sorted(PRIORITY, values)).toEqual([undefined, "low", "high", "urgent"]);
+    expect(sorted(PRIORITY, values, true)).toEqual(["high", "low", undefined, "urgent"]);
+    // A status without a value is outside its progression in either direction.
+    expect(sorted(STATUS, [undefined, string("todo")], true)).toEqual(["todo", undefined]);
   });
 
-  it("infers typed order for hand-written SPARQL results", () => {
+  it("keeps unknown ranked values last when descending vector cells are compared", () => {
+    const rows = [
+      row("unknown", { priority: [string("urgent")] }),
+      row("high", { priority: [string("high")] }),
+      row("low", { priority: [string("low")] }),
+      row("missing", {}),
+    ];
+    const sortKeys = keys({ priority: PRIORITY });
+    const terms = [{ key: "priority", descending: true }];
+    expect(orderRows(rows, terms, sortKeys, context).map((item) => item.key)).toEqual([
+      "high",
+      "low",
+      "missing",
+      "unknown",
+    ]);
+  });
+
+  it("applies terms in precedence order and compares repeated values as sorted vectors", () => {
+    const rows = [
+      row("b", { group: [string("B")], owners: [string("Alpha")] }),
+      row("a1", { group: [string("A")], owners: [string("Beta"), string("Zulu")] }),
+      row("a2", { group: [string("A")], owners: [string("Alpha")] }),
+      row("a3", { group: [string("A")] }),
+    ];
+    const sortKeys = keys({ group: order("text"), owners: order("text") });
+    const ordered = orderRows(
+      rows,
+      [
+        { key: "group", descending: false },
+        { key: "owners", descending: true },
+      ],
+      sortKeys,
+      context,
+    );
+    expect(ordered.map((item) => item.key)).toEqual(["a1", "a2", "a3", "b"]);
+    expect(rows.map((item) => item.key)).toEqual(["b", "a1", "a2", "a3"]);
+  });
+
+  it("skips a term this answer does not carry and keeps the query's order for ties", () => {
+    const rows = [row("b", {}), row("a", {})];
+    const terms = [{ key: "property:user.unknown", descending: false }];
+    expect(orderRows(rows, terms, keys({}), context).map((item) => item.key)).toEqual(["b", "a"]);
+  });
+
+  it("infers typed order only for hand-written SPARQL results", () => {
     const terms = ["10", "2"].map((value) => ({
       kind: "literal" as const,
       value,
       datatype: `${XSD}integer`,
     }));
     const semantics = inferOrderSemantics(terms);
-    expect(semantics).toEqual({ kind: "number" });
+    expect(semantics).toEqual(order("number"));
     expect(
       [...terms]
-        .sort((left, right) => compareResultTerms(left, right, semantics, context, false))
+        .sort((left, right) => compareTerms(left, right, semantics, context, false))
         .map((term) => term.value),
     ).toEqual(["2", "10"]);
-  });
-
-  it("applies saved terms in precedence order before a renderer sees rows", () => {
-    const columns: ResultColumn[] = [
-      {
-        variable: "group",
-        label: "Group",
-        ordering: { kind: "text" },
-        sortable: true,
-        numeric: false,
-        width: null,
-      },
-      {
-        variable: "rank",
-        label: "Rank",
-        ordering: { kind: "number" },
-        sortable: true,
-        numeric: true,
-        width: null,
-      },
-    ];
-    const row = (key: string, group: string, rank: string): ResultViewRow => ({
-      key,
-      values: {
-        group: [string(group)],
-        rank: [{ kind: "literal", value: rank, datatype: `${XSD}integer` }],
-      },
-    });
-    const rows = [row("b", "B", "3"), row("a1", "A", "1"), row("a2", "A", "2")];
-
-    expect(
-      orderResultRows(
-        rows,
-        [
-          { variable: "group", descending: false },
-          { variable: "rank", descending: true },
-        ],
-        columns,
-        context,
-      ).map((item) => item.key),
-    ).toEqual(["a2", "a1", "b"]);
-    expect(rows.map((item) => item.key)).toEqual(["b", "a1", "a2"]);
-  });
-
-  it("keeps unknown ranked values last when descending vector cells are compared", () => {
-    const column: ResultColumn = {
-      variable: "priority",
-      label: "Priority",
-      source: { kind: "property", key: "builtin.task-priority" },
-      ordering: orderSemanticsForColumn({
-        source: { kind: "property", key: "builtin.task-priority" },
-      }),
-      sortable: true,
-      numeric: false,
-      width: null,
-    };
-    const rows: ResultViewRow[] = [
-      { key: "unknown", values: { priority: [string("urgent")] } },
-      { key: "high", values: { priority: [string("high")] } },
-      { key: "low", values: { priority: [string("low")] } },
-      { key: "missing", values: {} },
-    ];
-    expect(
-      orderResultRows(rows, [{ variable: "priority", descending: true }], [column], context).map(
-        (row) => row.key,
-      ),
-    ).toEqual(["high", "low", "missing", "unknown"]);
-  });
-
-  it("orders canonical blocks by a repeated field absent from the result projection", () => {
-    const property = (values: string[]) => ({
-      key: "user.owner",
-      value_type: "string" as const,
-      cardinality: "set" as const,
-      values: values.map((value) => ({ type: "string" as const, value })),
-    });
-    const block = (id: string, values?: string[]) => ({
-      id,
-      markdown: id,
-      properties: values ? [property(values)] : [],
-      tags: [],
-      children: [],
-    });
-    const snapshot = {
-      ...EMPTY_SNAPSHOT,
-      graph_id: "g",
-      pages: [
-        {
-          id: "home",
-          title: "Home",
-          properties: [],
-          tags: [],
-          blocks: [block("b1", ["Beta", "Zulu"]), block("b2", ["Alpha"]), block("b3")],
-        },
-      ],
-    };
-    const blockContext = { ...context, snapshot };
-    const row = (id: string): ResultViewRow => ({
-      key: id,
-      values: {},
-      subject: { kind: "block", owner: { kind: "page", id: "home" }, id },
-    });
-    const rows = [row("b1"), row("b3"), row("b2")];
-    const field = { kind: "property" as const, key: "user.owner" };
-    const fields = [
-      {
-        id: "property:user.owner",
-        field,
-        ordering: orderSemanticsForField(field),
-      },
-    ];
-
-    expect(
-      orderBlockRows(
-        rows,
-        [{ field: "property:user.owner", descending: false }],
-        fields,
-        blockContext,
-      ).map((item) => item.key),
-    ).toEqual(["b2", "b1", "b3"]);
-    expect(
-      orderBlockRows(
-        rows,
-        [{ field: "property:user.owner", descending: true }],
-        fields,
-        blockContext,
-      ).map((item) => item.key),
-    ).toEqual(["b1", "b2", "b3"]);
-    expect(rows.map((item) => item.key)).toEqual(["b1", "b3", "b2"]);
   });
 });

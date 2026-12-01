@@ -4,20 +4,16 @@ import { expect, it } from "vitest";
 import {
   PLAN_SUBJECTS,
   defaultPlan,
-  fieldType,
-  graphPropertyKeys,
-  graphPropertyTypes,
   newCondition,
   operatorTakesRange,
-  operatorsFor,
-  queryFieldsFor,
   valueForOperator,
 } from "../../src/entities/query-plan";
-import type { PlanValue } from "../../src/generated/core-port";
+import { offeredFields, queryVocabulary } from "../../src/entities/query-vocabulary";
+import type { CatalogQueryResult, PlanValue, ValueKind } from "../../src/generated/core-port";
 import { mountTypedGraph } from "./query-graph-properties";
 
 /** A value a reader could choose for a field of `type`. */
-function chosen(type: string): PlanValue {
+function chosen(type: ValueKind): PlanValue {
   if (type === "number" || type === "integer") return { type: "number", value: 2 };
   if (type === "date") return { type: "date", value: "2026-01-01" };
   if (type === "page") return { type: "page", value: "other" };
@@ -27,18 +23,20 @@ function chosen(type: string): PlanValue {
 
 it("accepts every field, operator, and value shape the builder can produce", async () => {
   const { session } = await mountTypedGraph();
-  const snapshot = session.getState().snapshot;
-  const types = graphPropertyTypes(snapshot);
+  const vocabulary = queryVocabulary(
+    (await session.query({ kind: "catalog" })) as CatalogQueryResult,
+  );
   const rejected: string[] = [];
   for (const subject of PLAN_SUBJECTS) {
-    for (const field of queryFieldsFor(subject, graphPropertyKeys(snapshot))) {
-      for (const op of operatorsFor(field, types)) {
-        for (const start of [undefined, chosen(fieldType(field, types))]) {
-          const value = valueForOperator(op, field, start, types);
+    for (const field of offeredFields(vocabulary, subject)) {
+      const semantics = vocabulary.field(subject, field)!;
+      for (const op of semantics.operators) {
+        for (const start of [undefined, chosen(semantics.value)]) {
+          const value = valueForOperator(op, field, start, semantics);
           const plan = defaultPlan(subject);
           plan.where.children = [
             {
-              ...newCondition(field, types),
+              ...newCondition(field, semantics),
               op,
               value,
               value2: operatorTakesRange(op) ? value : undefined,

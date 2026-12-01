@@ -1,42 +1,34 @@
-// A property the graph defines is compared as the type it is stored with.
+// A property the graph defines is offered and ordered as the type it is stored with.
 
 import { expect, it } from "vitest";
-import { EMPTY_SNAPSHOT, type GraphSnapshot } from "../../src/core-port/snapshot";
-import { orderSemanticsForField } from "../../src/entities/query-ordering";
-import {
-  defaultValueForField,
-  graphPropertyTypes,
-  operatorsFor,
-} from "../../src/entities/query-plan";
+import type { CatalogQueryResult, PlanField } from "../../src/generated/core-port";
+import { defaultValueForField } from "../../src/entities/query-plan";
+import { queryVocabulary } from "../../src/entities/query-vocabulary";
+import { mountTypedGraph } from "./query-graph-properties";
 
-const snapshot: GraphSnapshot = {
-  ...EMPTY_SNAPSHOT,
-  pages: [
-    {
-      id: "home",
-      title: "Home",
-      tags: [],
-      properties: [
-        { key: "user.estimate", value_type: "number", cardinality: "single", values: [] },
-        { key: "user.reviewed", value_type: "checkbox", cardinality: "single", values: [] },
-      ],
-      blocks: [],
-    },
-  ],
-};
+it("types graph-defined properties by the values the index stores", async () => {
+  const { session } = await mountTypedGraph();
+  const vocabulary = queryVocabulary(
+    (await session.query({ kind: "catalog" })) as CatalogQueryResult,
+  );
+  const field = (key: string) =>
+    vocabulary.field("block", { kind: "property", key } satisfies PlanField);
 
-it("offers number and checkbox comparisons for graph-defined properties", () => {
-  const types = graphPropertyTypes(snapshot);
-  const estimate = { kind: "property", key: "user.estimate" } as const;
-  expect(operatorsFor(estimate, types)).toContain("lt");
-  expect(operatorsFor(estimate, types)).not.toContain("contains");
-  expect(defaultValueForField(estimate, types)).toEqual({ type: "number", value: 0 });
-  expect(operatorsFor({ kind: "property", key: "user.reviewed" }, types)).toContain("is_true");
-  expect(operatorsFor({ kind: "property", key: "user.unknown" }, types)).toContain("contains");
-});
-
-it("sorts graph-defined properties as their type", () => {
-  const types = graphPropertyTypes(snapshot);
-  const estimate = { kind: "property", key: "user.estimate" } as const;
-  expect(orderSemanticsForField(estimate, types)).toEqual({ kind: "number" });
+  const estimate = field("user.estimate")!;
+  expect(estimate.typing).toBe("stored");
+  expect(estimate.operators).toContain("lt");
+  expect(estimate.operators).not.toContain("contains");
+  expect(estimate.order.kind).toBe("number");
+  expect(defaultValueForField({ kind: "property", key: "user.estimate" }, estimate)).toEqual({
+    type: "number",
+    value: 0,
+  });
+  expect(field("user.done")!.operators).toContain("is_true");
+  expect(field("user.link")!.value).toBe("page");
+  expect(field("user.due")!.order.kind).toBe("date");
+  // A key the graph does not store is not offered.
+  expect(field("user.unknown")).toBeUndefined();
+  expect(vocabulary.properties.find((item) => item.key === "user.estimate")?.types).toEqual([
+    { type: "number", count: 1 },
+  ]);
 });

@@ -12,7 +12,7 @@
 // refinement of that date and reads only beside it.
 
 import { addDays, addMonths, dayDifference } from "./calendar";
-import { stringChoicesOf } from "./properties";
+import { momentKeys, momentOf, stringChoicesOf } from "./properties";
 import type { DueTierSettings, ToneValue } from "./settings";
 import type { TemporalRecurrenceIntent } from "./temporal";
 
@@ -34,10 +34,13 @@ const TASK_KEYS = [
   TASK_REPEAT_KEY,
 ] as const;
 
-/** The two moments a task can carry, each with the key its time of day lives in. */
-export const TASK_DATE_KEYS = [TASK_SCHEDULED_KEY, TASK_DEADLINE_KEY] as const;
+export type TaskDateKey = typeof TASK_SCHEDULED_KEY | typeof TASK_DEADLINE_KEY;
 
-export type TaskDateKey = (typeof TASK_DATE_KEYS)[number];
+/**
+ * The two moments a task can carry. The registry declares them, with the key
+ * each one's time of day lives in, so the Rust core and this lens agree.
+ */
+export const TASK_DATE_KEYS = momentKeys() as readonly TaskDateKey[];
 
 export function isTaskDateKey(key: string): key is TaskDateKey {
   return (TASK_DATE_KEYS as readonly string[]).includes(key);
@@ -45,7 +48,7 @@ export function isTaskDateKey(key: string): key is TaskDateKey {
 
 /** Where the time of day for a task date is stored. */
 export function timeKeyFor(key: TaskDateKey): string {
-  return key === TASK_SCHEDULED_KEY ? TASK_SCHEDULED_TIME_KEY : TASK_DEADLINE_TIME_KEY;
+  return momentOf(key)!.time;
 }
 
 export const TASK_STATUSES: readonly string[] = stringChoicesOf(TASK_STATUS_KEY);

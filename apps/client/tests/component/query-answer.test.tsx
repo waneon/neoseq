@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { BuiltQueryResult, RdfTerm } from "../../src/generated/core-port";
+import type { BuiltQueryResult, FieldSemantics, RdfTerm } from "../../src/generated/core-port";
 import { EMPTY_SNAPSHOT } from "../../src/core-port/snapshot";
 import { initialQueryView } from "../../src/entities/query-document";
 import { CellValue, resultViewRows, type CellContext } from "../../src/features/query/cells";
@@ -18,12 +18,27 @@ const context: CellContext = {
   formatTime: (value) => value,
   compare: (left, right) => left.localeCompare(right),
 };
+/** How the core describes a block's text and its tags. */
+const semantics = (value: "text" | "tag"): FieldSemantics => ({
+  value,
+  typing: "declared",
+  cardinality: value === "tag" ? "many" : "single",
+  operators: [],
+  order: { kind: value === "tag" ? "entity_label" : "text", values: [], missing: "last" },
+  choices: [],
+  editable: value === "tag" ? "tags" : "content",
+});
 const answer: BuiltQueryResult = {
   kind: "built",
   subject: "block",
   columns: [
-    { id: "q_제목", label: "Original title", source: { kind: "content" } },
-    { id: "tags", source: { kind: "tags" } },
+    {
+      id: "q_제목",
+      label: "Original title",
+      source: { kind: "content" },
+      semantics: semantics("text"),
+    },
+    { id: "tags", source: { kind: "tags" }, semantics: semantics("tag") },
   ],
   rows: [
     {

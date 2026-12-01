@@ -2,12 +2,13 @@
 //
 // A built plan is both the authoring representation and the CorePort input. Its
 // generated SPARQL is a readable explanation artifact, never a
-// second executable authority. Everything here is pure data plus the rules that
-// decide which operators a field admits — no React or session state.
+// second executable authority. Everything here is pure plan data and edits to
+// it. What a field means (its type, operators, and order) is the Rust core's
+// answer, carried in `FieldSemantics`; see `query-vocabulary.ts`.
 
-import type { GraphSnapshot, PropertyValueType } from "../core-port/snapshot";
 import type {
   BuiltQueryPlan,
+  FieldSemantics,
   PlanColumn,
   PlanColumnSource,
   PlanCondition,
@@ -19,14 +20,14 @@ import type {
   PlanSubject,
   PlanValue,
 } from "../generated/core-port";
-import {
+import { QUERY_PLAN_VERSION } from "../generated/core-port";
+export {
   PLAN_ANY_OF_MAX,
   PLAN_LIMIT_MAX,
   PLAN_MAX_CONDITIONS,
   PLAN_MAX_DEPTH,
   QUERY_PLAN_VERSION,
 } from "../generated/core-port";
-export { PLAN_ANY_OF_MAX, PLAN_LIMIT_MAX, PLAN_MAX_CONDITIONS, PLAN_MAX_DEPTH, QUERY_PLAN_VERSION };
 export type {
   PlanColumn,
   PlanColumnSource,
@@ -41,16 +42,11 @@ export type {
   PlanSubject,
   PlanValue,
 } from "../generated/core-port";
-import { FAVOURITE_ORDER_KEY } from "./favourites";
-import { isGenericProperty, REGISTRY, stringChoicesOf, valueTypeOf } from "./properties";
 import { startingChoice } from "./tasks";
 
 export const PLAN_SUBJECTS: PlanSubject[] = ["block", "page", "tag"];
 
 export type PlanFieldKind = PlanField["kind"];
-
-/** Stable identity shared by the condition picker and canonical list ordering. */
-export type QueryFieldId = Exclude<PlanFieldKind, "property"> | `property:${string}`;
 
 /** The generated CorePort contract is the cross-language plan grammar. */
 export type QueryPlan = BuiltQueryPlan;
@@ -116,85 +112,7 @@ export function tagPlan(tagId: string): QueryPlan {
   };
 }
 
-// ── Field typing ──────────────────────────────────────────────────────────────
-
-/**
- * The value kind a field holds, which is what decides its operators and its
- * editor. Unknown property keys are text until the graph says otherwise.
- */
-export type PlanFieldType = PropertyValueType | "tag" | "integer";
-
-/** The value type each graph-defined property key is stored with. */
-export type PropertyTypes = ReadonlyMap<string, PropertyValueType>;
-
-export function fieldType(field: PlanField, types?: PropertyTypes): PlanFieldType {
-  switch (field.kind) {
-    case "content":
-      return "string";
-    case "tag":
-      return "tag";
-    case "page":
-    case "ancestor":
-      return "page";
-    case "sibling_index":
-      return "integer";
-    case "property":
-      return valueTypeOf(field.key) ?? types?.get(field.key) ?? "string";
-  }
-}
-
-const TEXT_OPERATORS: PlanOperator[] = [
-  "contains",
-  "not_contains",
-  "equals",
-  "not_equals",
-  "starts_with",
-  "ends_with",
-  "any_of",
-  "is_set",
-  "is_empty",
-];
-const NUMBER_OPERATORS: PlanOperator[] = [
-  "equals",
-  "not_equals",
-  "gt",
-  "gte",
-  "lt",
-  "lte",
-  "between",
-  "is_set",
-  "is_empty",
-];
-const DATE_OPERATORS: PlanOperator[] = [
-  "equals",
-  "not_equals",
-  "lt",
-  "lte",
-  "gt",
-  "gte",
-  "between",
-  "is_set",
-  "is_empty",
-];
-const CHOICE_OPERATORS: PlanOperator[] = ["equals", "not_equals", "any_of", "is_set", "is_empty"];
-const REFERENCE_OPERATORS: PlanOperator[] = [
-  "equals",
-  "not_equals",
-  "any_of",
-  "is_set",
-  "is_empty",
-];
-const CHECKBOX_OPERATORS: PlanOperator[] = ["is_true", "is_false", "is_set", "is_empty"];
-
-export function operatorsFor(field: PlanField, types?: PropertyTypes): PlanOperator[] {
-  const type = fieldType(field, types);
-  if (type === "checkbox") return CHECKBOX_OPERATORS;
-  if (type === "number" || type === "integer") return NUMBER_OPERATORS;
-  if (type === "date") return DATE_OPERATORS;
-  if (type === "page" || type === "tag") return REFERENCE_OPERATORS;
-  if (field.kind === "property" && stringChoicesOf(field.key).length > 0) return CHOICE_OPERATORS;
-  return TEXT_OPERATORS;
-}
+// ── Operands ──────────────────────────────────────────────────────────────────
 
 /** Operators that stand alone: the field's presence *is* the whole condition. */
 export function operatorTakesValue(op: PlanOperator): boolean {
@@ -209,145 +127,16 @@ export function operatorTakesList(op: PlanOperator): boolean {
   return op === "any_of";
 }
 
-/** Which fields a subject can be asked about. Hierarchy is a block's alone. */
-export function fieldKindsFor(subject: PlanSubject): PlanFieldKind[] {
-  if (subject === "block") {
-    return ["content", "property", "tag", "page", "ancestor", "sibling_index"];
-  }
-  if (subject === "page") return ["content", "property", "tag"];
-  return ["content", "property"];
-}
-
 /**
- * The complete condition vocabulary for one subject. List ordering consumes
- * this same catalog, so a field can never be filterable but absent from its sort
- * control merely because a table did not project it.
+ * What a condition starts on, in the shape the field's declared value kind
+ * takes. A date starts *relative* (today, not the day the condition was
+ * written) because that is what a saved query almost always means.
  */
-export function queryFieldsFor(subject: PlanSubject, propertyKeys: readonly string[]): PlanField[] {
-  return [
-    ...fieldKindsFor(subject)
-      .filter((kind) => kind !== "property")
-      .map((kind) => ({ kind }) as PlanField),
-    ...propertyKeys.map((key) => ({ kind: "property", key }) as PlanField),
-  ];
-}
-
-export function queryFieldId(field: PlanField): QueryFieldId {
-  return field.kind === "property" ? `property:${field.key}` : field.kind;
-}
-
-/**
- * A column source as one string — the identity a control toggles by, and the
- * only place the `property:` prefix is spelled. Two sources that name the same
- * field give the same key, which is what lets a panel of choices and a plan's
- * own columns be matched up without comparing objects.
- */
-export function columnSourceKey(source: PlanColumnSource): string {
-  return source.kind === "property" ? `property:${source.key}` : source.kind;
-}
-
-/**
- * Everything a subject could be asked to show, in the order a reader meets it:
- * its own fields first, then the graph's reader-facing vocabulary. Structural
- * bookkeeping and the private favourite order are query inputs, not useful
- * result columns.
- */
-export function columnSourcesFor(
-  subject: PlanSubject,
-  propertyKeys: readonly string[],
-): PlanColumnSource[] {
-  const kinds = columnKindsFor(subject).filter((kind) => kind !== "property");
-  return [
-    ...kinds.map((kind) => ({ kind }) as PlanColumnSource),
-    ...propertyKeys
-      .filter((key) => key !== FAVOURITE_ORDER_KEY)
-      .map((key) => ({ kind: "property", key }) as PlanColumnSource),
-  ];
-}
-
-export function columnKindsFor(subject: PlanSubject): PlanColumnSource["kind"][] {
-  if (subject === "block") {
-    return ["content", "property", "tags", "page"];
-  }
-  if (subject === "page") return ["content", "property", "tags"];
-  return ["content", "property"];
-}
-
-/** Whether the columns panel may offer this source. */
-export function isDisplayColumnSource(source: PlanColumnSource): boolean {
-  if (source.kind === "subject" || source.kind === "parent" || source.kind === "sibling_index") {
-    return false;
-  }
-  return source.kind !== "property" || source.key !== FAVOURITE_ORDER_KEY;
-}
-
-/** Property keys a plan may name: the graph's own writable, visible vocabulary. */
-export function planPropertyKeys(present: Iterable<string> = []): string[] {
-  const keys = new Set<string>();
-  for (const key of Object.keys(REGISTRY)) {
-    if (isGenericProperty(key) && valueTypeOf(key) !== "document") keys.add(key);
-  }
-  for (const key of present) if (isGenericProperty(key)) keys.add(key);
-  return [...keys].sort();
-}
-
-/**
- * Every property key this graph actually uses, plus the registry's own — the
- * vocabulary both the condition rows and the column switches offer.
- *
- * It walks every block on the graph, and more than one surface asks for it on
- * the same snapshot: the builder while it is open, the columns panel beside it.
- * A snapshot is immutable, so one walk answers all of them, and the cache dies
- * with the revision that filled it.
- */
-const propertyCache = new WeakMap<GraphSnapshot, { keys: string[]; types: PropertyTypes }>();
-
-function graphProperties(snapshot: GraphSnapshot): { keys: string[]; types: PropertyTypes } {
-  const cached = propertyCache.get(snapshot);
-  if (cached) return cached;
-  const types = new Map<string, PropertyValueType>();
-  const visit = (bag: { key: string; value_type: PropertyValueType }[]) => {
-    for (const field of bag) {
-      if (isGenericProperty(field.key) && !types.has(field.key)) {
-        types.set(field.key, field.value_type);
-      }
-    }
-  };
-  for (const page of snapshot.pages) {
-    visit(page.properties);
-    const stack = [...page.blocks];
-    while (stack.length > 0) {
-      const block = stack.pop()!;
-      visit(block.properties);
-      stack.push(...block.children);
-    }
-  }
-  for (const tag of snapshot.tags) {
-    visit(tag.properties);
-    visit(tag.defaults);
-  }
-  const result = { keys: planPropertyKeys(types.keys()), types };
-  propertyCache.set(snapshot, result);
-  return result;
-}
-
-export function graphPropertyKeys(snapshot: GraphSnapshot): string[] {
-  return graphProperties(snapshot).keys;
-}
-
-/** The type each property key in this graph is stored with, for keys the registry does not define. */
-export function graphPropertyTypes(snapshot: GraphSnapshot): PropertyTypes {
-  return graphProperties(snapshot).types;
-}
-
-/**
- * What a condition starts on. A date starts *relative* — “today”, not the day
- * the condition was written — because that is what a saved query almost always
- * means.
- */
-export function defaultValueForField(field: PlanField, types?: PropertyTypes): PlanValue {
-  const type = fieldType(field, types);
-  switch (type) {
+export function defaultValueForField(
+  field: PlanField,
+  semantics: FieldSemantics | undefined,
+): PlanValue {
+  switch (semantics?.value) {
     case "number":
     case "integer":
       return { type: "number", value: 0 };
@@ -358,8 +147,8 @@ export function defaultValueForField(field: PlanField, types?: PropertyTypes): P
     case "tag":
       return { type: "tag", value: "" };
     default: {
-      if (field.kind !== "property") return { type: "text", value: "" };
-      return { type: "text", value: startingChoice(field.key, stringChoicesOf(field.key)) ?? "" };
+      if (field.kind !== "property" || !semantics) return { type: "text", value: "" };
+      return { type: "text", value: startingChoice(field.key, semantics.choices) ?? "" };
     }
   }
 }
@@ -373,7 +162,7 @@ export function valueForOperator(
   op: PlanOperator,
   field: PlanField,
   value: PlanValue | undefined,
-  types?: PropertyTypes,
+  semantics: FieldSemantics | undefined,
 ): PlanValue | undefined {
   if (!operatorTakesValue(op)) return undefined;
   if (operatorTakesList(op)) {
@@ -382,29 +171,26 @@ export function valueForOperator(
       value?.type === "text" || value?.type === "tag" || value?.type === "page" ? value.value : "";
     return { type: "list", values: member ? [member] : [] };
   }
-  if (value?.type !== "list") return value ?? defaultValueForField(field, types);
+  if (value?.type !== "list") return value ?? defaultValueForField(field, semantics);
   const [first] = value.values;
-  if (first === undefined) return defaultValueForField(field, types);
-  const type = fieldType(field, types);
-  return type === "tag" || type === "page"
-    ? { type, value: first }
+  if (first === undefined) return defaultValueForField(field, semantics);
+  const kind = semantics?.value;
+  return kind === "tag" || kind === "page"
+    ? { type: kind, value: first }
     : { type: "text", value: first };
 }
 
 // ── Structure edits ───────────────────────────────────────────────────────────
 
-/** A new condition on `field`, in its first comparison and that comparison's default. */
-export function newCondition(
-  field: PlanField = { kind: "content" },
-  types?: PropertyTypes,
-): PlanCondition {
-  const op = operatorsFor(field, types)[0];
+/** A new condition on `field`, in its first offered comparison and that comparison's default. */
+export function newCondition(field: PlanField, semantics: FieldSemantics): PlanCondition {
+  const op = semantics.operators[0] ?? "is_set";
   return {
     id: planId("c"),
     kind: "condition",
     field,
     op,
-    value: valueForOperator(op, field, undefined, types),
+    value: valueForOperator(op, field, undefined, semantics),
   };
 }
 
@@ -500,8 +286,10 @@ export function encodePlan(plan: QueryPlan): string {
 }
 
 /**
- * A plan is only usable when this build understands its version *and* its
- * shape. Anything else keeps the query on its SPARQL, which still runs.
+ * A plan is only usable when this build understands its version and it has the
+ * shape the builder renders. Anything else keeps the query on its SPARQL, which
+ * still runs. The Rust core is the plan's validator: a well-shaped plan it
+ * rejects runs and reports why instead of reading as unsupported here.
  */
 export function decodePlan(payload: string, version: number): QueryPlan | null {
   if (version !== QUERY_PLAN_VERSION) return null;
@@ -511,7 +299,7 @@ export function decodePlan(payload: string, version: number): QueryPlan | null {
   } catch {
     return null;
   }
-  if (!validPlan(parsed)) return null;
+  if (!renderablePlan(parsed)) return null;
   return {
     version: QUERY_PLAN_VERSION,
     grain: parsed.grain,
@@ -522,45 +310,40 @@ export function decodePlan(payload: string, version: number): QueryPlan | null {
   };
 }
 
-function validPlan(value: unknown): value is QueryPlan {
+function renderablePlan(value: unknown): value is QueryPlan {
   if (typeof value !== "object" || value === null) return false;
   const plan = value as Partial<QueryPlan>;
   if (plan.version !== QUERY_PLAN_VERSION) return false;
   // A stored summary no longer reads; its query shows as unsupported.
   if (plan.grain !== "entity") return false;
   if (!PLAN_SUBJECTS.includes(plan.subject as PlanSubject)) return false;
-  if (!plan.where || !validNode(plan.where)) return false;
-  if (!Array.isArray(plan.columns) || plan.columns.length === 0) return false;
-  if (!plan.columns.every(validColumn)) return false;
-  if (typeof plan.limit !== "number" || plan.limit < 1 || plan.limit > PLAN_LIMIT_MAX) return false;
-  if (countConditions(plan.where) > PLAN_MAX_CONDITIONS) return false;
-  if (groupDepth(plan.where) > PLAN_MAX_DEPTH) return false;
-  return true;
+  if (!plan.where || !renderableNode(plan.where) || plan.where.kind !== "group") return false;
+  if (!Array.isArray(plan.columns) || !plan.columns.every(renderableColumn)) return false;
+  return typeof plan.limit === "number";
 }
 
-function validNode(value: unknown): value is PlanNode {
+function renderableNode(value: unknown): value is PlanNode {
   if (typeof value !== "object" || value === null) return false;
   const node = value as { kind?: string; id?: unknown };
-  if (typeof node.id !== "string" || node.id.length === 0) return false;
+  if (typeof node.id !== "string") return false;
   if (node.kind === "group") {
     const group = value as PlanGroup;
-    return (
-      ["all", "any", "none"].includes(group.match) &&
-      Array.isArray(group.children) &&
-      group.children.every(validNode)
-    );
+    return Array.isArray(group.children) && group.children.every(renderableNode);
   }
   if (node.kind !== "condition") return false;
   const condition = value as PlanCondition;
-  if (typeof condition.op !== "string") return false;
-  if (typeof condition.field !== "object" || condition.field === null) return false;
-  if (condition.field.kind === "property" && typeof condition.field.key !== "string") return false;
-  return true;
+  return (
+    typeof condition.op === "string" &&
+    typeof condition.field === "object" &&
+    condition.field !== null &&
+    (condition.field.kind !== "property" || typeof condition.field.key === "string")
+  );
 }
 
-function validColumn(value: unknown): value is PlanColumn {
+function renderableColumn(value: unknown): value is PlanColumn {
   if (typeof value !== "object" || value === null) return false;
   const column = value as PlanColumn;
-  if (typeof column.id !== "string" || column.id.length === 0) return false;
-  return typeof column.source === "object" && column.source !== null;
+  return (
+    typeof column.id === "string" && typeof column.source === "object" && column.source !== null
+  );
 }

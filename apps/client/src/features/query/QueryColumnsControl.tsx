@@ -3,13 +3,8 @@ import { Columns3Icon, SearchIcon } from "lucide-react";
 import { AnchoredPanel } from "@/ui/anchored-panel";
 import { elementAnchor } from "@/ui/anchored";
 import { Button } from "@/ui/shadcn/button";
-import {
-  columnSourceKey,
-  isDisplayColumnSource,
-  type PlanColumn,
-  type PlanColumnSource,
-  type PlanSubject,
-} from "../../entities/query-plan";
+import type { PlanColumn, PlanColumnSource, PlanSubject } from "../../entities/query-plan";
+import { columnSourceKey, isDisplayColumnSource } from "../../entities/query-vocabulary";
 import { useI18n, type MessageFunction } from "../../i18n";
 import { columnSourceLabel } from "./labels";
 

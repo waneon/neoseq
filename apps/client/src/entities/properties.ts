@@ -27,12 +27,20 @@ type PropertyValueSpec =
   | { document: { schema: string; version: number } };
 type PropertyShape = { single: PropertyValueSpec } | { set: PropertyValueSpec };
 
-export type PropertyOrdering = { kind: "choice_order" };
+/** Order itself is the Rust core's to apply; the client reads it from query semantics. */
+type PropertyOrdering = { kind: "choice_order"; missing?: "lowest" };
+
+/** A date whose time of day and settling status live under other keys. */
+export interface PropertyMoment {
+  time: string;
+  status: string;
+}
 
 export interface PropertySpec {
   shape: PropertyShape;
   /** Semantic ordering, independent of localized labels and picker order. */
   ordering?: PropertyOrdering;
+  moment?: PropertyMoment;
   placements: Partial<Record<PropertyTarget, PropertyAccess>>;
   copy: "portable" | "regenerate" | "omit";
 }
@@ -119,8 +127,14 @@ export function stringChoicesOf(key: string): string[] {
   return "suggested" in value.string ? value.string.suggested : value.string.one_of;
 }
 
-export function orderingOf(key: string): PropertyOrdering | undefined {
-  return definition(key)?.ordering;
+/** The moment companions a date key declares, if it is one half of a moment. */
+export function momentOf(key: string): PropertyMoment | undefined {
+  return definition(key)?.moment;
+}
+
+/** Every key the registry declares as a moment's date, in registry order. */
+export function momentKeys(): string[] {
+  return Object.keys(REGISTRY).filter((key) => REGISTRY[key].moment !== undefined);
 }
 
 export function visibilityOf(key: string): PropertyVisibility {

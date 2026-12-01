@@ -1,7 +1,7 @@
 // Graph-defined properties filter as the type they are stored with.
 
 import { expect, it } from "vitest";
-import { defaultPlan, newCondition } from "../../src/entities/query-plan";
+import { defaultPlan } from "../../src/entities/query-plan";
 import type {
   BuiltQueryResult,
   PlanColumn,
@@ -22,7 +22,7 @@ it("filters by each graph-defined property type", async () => {
     value2?: PlanValue,
   ) => {
     const plan = defaultPlan("block");
-    plan.where.children = [{ ...newCondition(field), op, value, value2 }];
+    plan.where.children = [{ id: "c", kind: "condition", field, op, value, value2 }];
     const result = (await session.query({
       kind: "built",
       plan,

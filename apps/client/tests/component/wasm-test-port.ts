@@ -25,6 +25,8 @@ import type {
   ReadRequest,
   ReadResponse,
   SemanticEvent,
+  BuiltResultColumn,
+  CatalogQueryResult,
   QueryResult,
   SubscribeRequest,
   SubscribeResponse,
@@ -109,6 +111,17 @@ function storageKey(request: OpenGraphRequest): string {
 }
 
 /**
+ * An injected answer. A fixture names a built column by its source; the port
+ * reads that source's semantics from the real core, so a test never restates
+ * how a field is typed or ordered.
+ */
+export type QueryResultFixture =
+  | Exclude<QueryResult, { kind: "built" }>
+  | (Omit<Extract<QueryResult, { kind: "built" }>, "columns"> & {
+      columns: (Omit<BuiltResultColumn, "semantics"> & Partial<BuiltResultColumn>)[];
+    });
+
+/**
  * A real-core test port. No command tag is interpreted here: commands,
  * history, properties, projections, generated IDs, and semantic events all
  * come directly from WasmGraphCore.
@@ -117,9 +130,12 @@ export class WasmTestPort implements SessionPort {
   private state: OpenState | null = null;
   private tick = 0;
 
-  queryResult: QueryResult | null = null;
+  /** Answers every question in place of the core. The vocabulary still comes from it. */
+  queryResult: QueryResultFixture | null = null;
   queryFailure: CorePortError | null = null;
+  /** The questions asked, without the vocabulary reads surfaces make beside them. */
   readonly queryRequests: QueryRequest[] = [];
+  catalogRequests = 0;
 
   /** Set to reject the next persistence attempt after the core has applied it. */
   failNextSave: CorePortError | null = null;
@@ -255,14 +271,71 @@ export class WasmTestPort implements SessionPort {
   async query(request: QueryRequest): Promise<QueryResponse> {
     const state = this.requireState(request.graph_handle);
     if (state.pending) fail("dirty_unsaved", "retry pending update before querying", true);
-    this.queryRequests.push(clone(request));
-    if (this.queryFailure) throw new CorePortFailure(this.queryFailure);
-    if (this.queryResult) return { result: clone(this.queryResult) };
+    if (request.query.kind === "catalog") {
+      this.catalogRequests += 1;
+    } else {
+      this.queryRequests.push(clone(request));
+      if (this.queryFailure) throw new CorePortFailure(this.queryFailure);
+      if (this.queryResult) {
+        return { result: this.completeFixture(state, request.query, clone(this.queryResult)) };
+      }
+    }
     try {
       return { result: JSON.parse(state.core.queryJson(JSON.stringify(request.query))) };
     } catch (error) {
       fail("invalid_query", message(error));
     }
+  }
+
+  /**
+   * Fills what an injected answer leaves to the core: each column's semantics
+   * and, when the question asks for order fields, the values the core projects
+   * for the answer's own subjects.
+   */
+  private completeFixture(
+    state: OpenState,
+    query: QueryRequest["query"],
+    fixture: QueryResultFixture,
+  ): QueryResult {
+    if (fixture.kind !== "built") return fixture;
+    const catalog = JSON.parse(
+      state.core.queryJson(JSON.stringify({ kind: "catalog" })),
+    ) as CatalogQueryResult;
+    const columns = catalog.vocabulary.find((entry) => entry.subject === fixture.subject)?.columns;
+    let projected: Extract<QueryResult, { kind: "built" }> | null = null;
+    if (query.kind === "built" && query.order_fields?.length) {
+      const everything = {
+        ...query,
+        plan: {
+          ...query.plan,
+          subject: fixture.subject,
+          where: { id: "all", kind: "group", match: "all", children: [] },
+          limit: 1000,
+        },
+      };
+      projected = JSON.parse(state.core.queryJson(JSON.stringify(everything)));
+    }
+    const projectedFields = new Map(
+      (projected?.rows ?? []).map((row) => [JSON.stringify(row.subject), row.fields ?? {}]),
+    );
+    return {
+      ...fixture,
+      ...(projected ? { fields: projected.fields } : {}),
+      rows: projected
+        ? fixture.rows.map((row) => ({
+            ...row,
+            fields: projectedFields.get(JSON.stringify(row.subject)) ?? {},
+          }))
+        : fixture.rows,
+      columns: fixture.columns.map((column) => {
+        if (column.semantics) return column as BuiltResultColumn;
+        const known = columns?.find(
+          (item) => JSON.stringify(item.source) === JSON.stringify(column.source),
+        );
+        if (!known) throw new Error(`fixture column ${column.id} has no ${fixture.subject} source`);
+        return { ...column, semantics: known.semantics };
+      }),
+    };
   }
 
   async subscribe(request: SubscribeRequest): Promise<SubscribeResponse> {

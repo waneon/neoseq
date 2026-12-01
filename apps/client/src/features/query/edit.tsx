@@ -304,18 +304,17 @@ export function useQueryResultEditor({
     [],
   );
 
+  // A column is editable only when its descriptor names a direct block field.
   const bindingFor = useCallback(
     (subject: QueryEntityRef | undefined, column: ResultColumn): QueryEditBinding | null => {
-      if (!column.source) return null;
-      if (
-        column.source.kind !== "content" &&
-        column.source.kind !== "property" &&
-        column.source.kind !== "tags"
-      )
-        return null;
-      return bindingForDirect(subject, column.source);
+      if (subject?.kind !== "block" || !column.editable || !column.source) return null;
+      if (column.editable === "content") return { kind: "markdown", block: subject };
+      if (column.editable === "tags") return { kind: "tags", block: subject };
+      return column.source.kind === "property"
+        ? { kind: "property", block: subject, key: column.source.key }
+        : null;
     },
-    [bindingForDirect],
+    [],
   );
 
   // Every write, including semantic completion, has one settlement path. Its
@@ -1645,7 +1644,8 @@ export function EditableBlockTaskMark({
     variable: `block-${kind}`,
     label: fallbackLabel,
     source: { kind: "property", key },
-    ordering: { kind: "ranked", values: [], missing: kind === "priority" ? "below" : "last" },
+    // A mark draws one value; it never orders rows.
+    ordering: { kind: "text", values: [], missing: "last" },
     sortable: true,
     numeric: false,
     width: null,

@@ -1,6 +1,6 @@
 import { namedDocuments } from "../../entities/names";
 import { NumberField } from "@/ui/NumberField";
-import { useMemo, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { MoreHorizontalIcon, PlusIcon, Trash2Icon, XIcon } from "lucide-react";
 import { AnchoredPanel } from "@/ui/anchored-panel";
 import { elementAnchor } from "@/ui/anchored";
@@ -19,20 +19,14 @@ import { Input } from "@/ui/shadcn/input";
 import { Button } from "@/ui/shadcn/button";
 import { MenuSelect, type MenuSelectOption } from "@/ui/menu-select";
 import type { GraphSnapshot } from "../../core-port/snapshot";
-import { stringChoicesOf } from "../../entities/properties";
+import type { FieldSemantics } from "../../generated/core-port";
 import { offeredChoices } from "../../entities/tasks";
+import { offeredFields, queryFieldId, type QueryVocabulary } from "../../entities/query-vocabulary";
 import {
   appendNode,
-  columnKindsFor,
   defaultValueForField,
   emptyGroup,
-  fieldKindsFor,
-  fieldType,
-  graphPropertyKeys,
-  queryFieldId,
-  queryFieldsFor,
   newCondition,
-  operatorsFor,
   operatorTakesList,
   operatorTakesRange,
   operatorTakesValue,
@@ -53,12 +47,11 @@ import {
   type PlanSubject,
   type PlanValue,
   type QueryPlan,
-  graphPropertyTypes,
-  type PropertyTypes,
 } from "../../entities/query-plan";
 import { todayLocalDate } from "../../entities/journal";
 import { useI18n } from "../../i18n";
 import { PageAutocomplete } from "../properties/PageAutocomplete";
+import { useQueryVocabulary } from "./vocabulary";
 import {
   choiceLabel,
   fieldLabel,
@@ -92,8 +85,7 @@ export function QueryBuilder({
   onChange: (plan: QueryPlan) => void;
 }) {
   const { message, formatJournalDate } = useI18n();
-  const propertyKeys = useMemo(() => graphPropertyKeys(snapshot), [snapshot]);
-  const propertyTypes = graphPropertyTypes(snapshot);
+  const vocabulary = useQueryVocabulary();
   const [editing, setEditing] = useState<{ id: string; fresh: boolean } | null>(null);
   const [adding, setAdding] = useState<string | null>(null);
 
@@ -101,9 +93,8 @@ export function QueryBuilder({
     plan,
     snapshot,
     readonly,
-    propertyKeys,
-    propertyTypes,
-    phrase: { snapshot, message, formatDate: formatJournalDate },
+    vocabulary,
+    phrase: { snapshot, message, formatDate: formatJournalDate, vocabulary },
     full: countConditions(plan.where) >= PLAN_MAX_CONDITIONS,
     deep: groupDepth(plan.where) >= PLAN_MAX_DEPTH,
     editing,
@@ -126,7 +117,7 @@ export function QueryBuilder({
             value: subject,
             label: subjectLabel(subject, message),
           }))}
-          onValueChange={(value) => onChange(retarget(plan, value as PlanSubject))}
+          onValueChange={(value) => onChange(retarget(plan, value as PlanSubject, vocabulary))}
         />
       </div>
 
@@ -162,8 +153,8 @@ interface BuilderContext {
   plan: QueryPlan;
   snapshot: GraphSnapshot;
   readonly: boolean;
-  propertyKeys: string[];
-  propertyTypes: PropertyTypes;
+  /** What every field means, as the core declares it. */
+  vocabulary: QueryVocabulary;
   phrase: SummaryContext;
   /** The tree holds as many conditions as a plan may. */
   full: boolean;
@@ -178,10 +169,10 @@ interface BuilderContext {
 }
 
 /** Changing what a query looks for drops the fields the new subject cannot ask. */
-function retarget(plan: QueryPlan, subject: PlanSubject): QueryPlan {
+function retarget(plan: QueryPlan, subject: PlanSubject, vocabulary: QueryVocabulary): QueryPlan {
   if (subject === plan.subject) return plan;
-  const fields = new Set(fieldKindsFor(subject));
-  const sources = new Set<PlanColumnSource["kind"]>(["subject", ...columnKindsFor(subject)]);
+  const fields = new Set(vocabulary.fields(subject).map((item) => item.field.kind));
+  const sources = new Set(vocabulary.columns(subject).map((item) => item.source.kind));
   const prune = (node: PlanNode): PlanNode | null => {
     if (node.kind === "condition") return fields.has(node.field.kind) ? node : null;
     const children = node.children.map(prune).filter((child): child is PlanNode => child !== null);
@@ -217,7 +208,7 @@ function GroupView({
   const addRef = useRef<HTMLButtonElement>(null);
   const replaceChild = (id: string, next: PlanNode | null) =>
     onChange(replaceNode(group, id, next));
-  const fields = queryFieldsFor(plan.subject, context.propertyKeys).map((field) => ({
+  const fields = offeredFields(context.vocabulary, plan.subject).map((field) => ({
     field,
     label: fieldLabel(field, plan.subject, message),
   }));
@@ -281,7 +272,9 @@ function GroupView({
             anchor={() => elementAnchor(addRef.current)}
             fields={fields}
             onPick={(field) => {
-              const condition = newCondition(field, context.propertyTypes);
+              const semantics = context.vocabulary.field(plan.subject, field);
+              if (!semantics) return;
+              const condition = newCondition(field, semantics);
               onChange(appendNode(group, group.id, condition));
               context.setAdding(null);
               context.setEditing({ id: condition.id, fresh: true });
@@ -459,21 +452,26 @@ function FilterRow({
     </>
   );
 
-  const fieldOptions: MenuSelectOption[] = queryFieldsFor(plan.subject, context.propertyKeys).map(
+  const fieldOptions: MenuSelectOption[] = offeredFields(context.vocabulary, plan.subject).map(
     (field) => ({ value: queryFieldId(field), label: fieldLabel(field, plan.subject, message) }),
   );
+  const semantics = context.vocabulary.field(plan.subject, condition.field);
+  const offered = semantics?.operators ?? [];
+  // A saved comparison stays listed even when the field no longer offers it.
+  const operators = offered.includes(condition.op) ? offered : [condition.op, ...offered];
   const changeField = (encoded: string) => {
     const field: PlanField = encoded.startsWith(FIELD_PROPERTY_PREFIX)
       ? { kind: "property", key: encoded.slice(FIELD_PROPERTY_PREFIX.length) }
       : ({ kind: encoded } as PlanField);
-    const next = operatorsFor(field, context.propertyTypes);
-    const op = next.includes(condition.op) ? condition.op : next[0];
+    const next = context.vocabulary.field(plan.subject, field);
+    if (!next) return;
+    const op = next.operators.includes(condition.op) ? condition.op : next.operators[0];
     onChange({
       ...condition,
       field,
       op,
       // A new field starts from its own default, in the shape the operator takes.
-      value: valueForOperator(op, field, undefined, context.propertyTypes),
+      value: valueForOperator(op, field, undefined, next),
       value2: undefined,
     });
   };
@@ -539,25 +537,16 @@ function FilterRow({
               value={condition.op}
               label={message("query.operatorLabel")}
               testId="qb-operator"
-              options={operatorsFor(condition.field, context.propertyTypes).map((op) => ({
+              options={operators.map((op) => ({
                 value: op,
-                label: operatorLabel(
-                  op,
-                  message,
-                  fieldType(condition.field, context.propertyTypes),
-                ),
+                label: operatorLabel(op, message, semantics?.value),
               }))}
               onValueChange={(value) => {
                 const op = value as PlanCondition["op"];
                 onChange({
                   ...condition,
                   op,
-                  value: valueForOperator(
-                    op,
-                    condition.field,
-                    condition.value,
-                    context.propertyTypes,
-                  ),
+                  value: valueForOperator(op, condition.field, condition.value, semantics),
                   value2: operatorTakesRange(op) ? condition.value2 : undefined,
                 });
               }}
@@ -567,6 +556,7 @@ function FilterRow({
             <div className="qb-filter-value-editor">
               <ValueEditor
                 condition={condition}
+                semantics={semantics}
                 snapshot={snapshot}
                 readonly={readonly}
                 onChange={onChange}
@@ -581,11 +571,13 @@ function FilterRow({
 
 function ValueEditor({
   condition,
+  semantics,
   snapshot,
   readonly,
   onChange,
 }: {
   condition: PlanCondition;
+  semantics: FieldSemantics | undefined;
   snapshot: GraphSnapshot;
   readonly: boolean;
   onChange: (condition: PlanCondition) => void;
@@ -595,6 +587,7 @@ function ValueEditor({
     return (
       <ValueListEditor
         condition={condition}
+        semantics={semantics}
         snapshot={snapshot}
         readonly={readonly}
         onChange={onChange}
@@ -604,7 +597,8 @@ function ValueEditor({
   const operand = (
     <Operand
       field={condition.field}
-      value={condition.value ?? defaultValueForField(condition.field, graphPropertyTypes(snapshot))}
+      semantics={semantics}
+      value={condition.value ?? defaultValueForField(condition.field, semantics)}
       snapshot={snapshot}
       readonly={readonly}
       onChange={(value) => onChange({ ...condition, value })}
@@ -617,9 +611,8 @@ function ValueEditor({
       <span className="qb-label">{message("query.and")}</span>
       <Operand
         field={condition.field}
-        value={
-          condition.value2 ?? defaultValueForField(condition.field, graphPropertyTypes(snapshot))
-        }
+        semantics={semantics}
+        value={condition.value2 ?? defaultValueForField(condition.field, semantics)}
         snapshot={snapshot}
         readonly={readonly}
         onChange={(value) => onChange({ ...condition, value2: value })}
@@ -631,19 +624,21 @@ function ValueEditor({
 /** One typed operand: the editor the field's own kind of value deserves. */
 function Operand({
   field,
+  semantics,
   value,
   snapshot,
   readonly,
   onChange,
 }: {
   field: PlanField;
+  semantics: FieldSemantics | undefined;
   value: PlanValue;
   snapshot: GraphSnapshot;
   readonly: boolean;
   onChange: (value: PlanValue) => void;
 }) {
   const { message } = useI18n();
-  const type = fieldType(field, graphPropertyTypes(snapshot));
+  const type = semantics?.value;
 
   if (type === "date") {
     const relative = value.type === "relative" ? relativeDateId(value.value) : EXACT_DATE;
@@ -738,7 +733,7 @@ function Operand({
   }
 
   const choices =
-    field.kind === "property" ? offeredChoices(field.key, stringChoicesOf(field.key)) : [];
+    field.kind === "property" ? offeredChoices(field.key, semantics?.choices ?? []) : [];
   if (choices.length > 0) {
     const current = value.type === "text" ? value.value : "";
     const options = current && !choices.includes(current) ? [current, ...choices] : choices;
@@ -775,11 +770,13 @@ function Operand({
 /** `is any of` — a set of alternatives, held as removable chips. */
 function ValueListEditor({
   condition,
+  semantics,
   snapshot,
   readonly,
   onChange,
 }: {
   condition: PlanCondition;
+  semantics: FieldSemantics | undefined;
   snapshot: GraphSnapshot;
   readonly: boolean;
   onChange: (condition: PlanCondition) => void;
@@ -787,10 +784,10 @@ function ValueListEditor({
   const { message } = useI18n();
   const [draft, setDraft] = useState("");
   const members = condition.value?.type === "list" ? condition.value.values : [];
-  const type = fieldType(condition.field, graphPropertyTypes(snapshot));
+  const type = semantics?.value;
   const choices =
     condition.field.kind === "property"
-      ? offeredChoices(condition.field.key, stringChoicesOf(condition.field.key))
+      ? offeredChoices(condition.field.key, semantics?.choices ?? [])
       : [];
 
   const setMembers = (next: string[]) =>

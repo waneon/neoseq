@@ -43,26 +43,22 @@ import { taskMomentDue } from "../tasks/moment-presentation";
 import { canonicalEntityName, nextAvailableEntityName } from "../../entities/names";
 import { QUERY_LANGUAGE } from "../../entities/query-compile";
 import {
-  inferOrderSemantics,
-  orderSemanticsForColumn,
-  orderSemanticsForField,
-} from "../../entities/query-ordering";
-import {
   countConditions,
-  columnSourceKey,
-  columnSourcesFor,
   decodePlan,
   encodePlan,
-  graphPropertyKeys,
-  graphPropertyTypes,
-  queryFieldId,
-  queryFieldsFor,
   QUERY_PLAN_VERSION,
   withColumn,
   withoutColumn,
-  type PropertyTypes,
+  type PlanField,
   type QueryPlan,
 } from "../../entities/query-plan";
+import {
+  columnSourceKey,
+  fieldFromId,
+  offeredColumnSources,
+  offeredFields,
+  queryFieldId,
+} from "../../entities/query-vocabulary";
 import { useNotify } from "../notify/context";
 import { useSession, useSessionSelector } from "../shell/session-context";
 import { useHistoryActions } from "../history/context";
@@ -86,7 +82,8 @@ import {
 import { QueryEditPortals, useQueryResultEditor } from "./edit";
 import { useQueryAnswer } from "./execution";
 import { answerLabel, columnLabel, fieldLabel } from "./labels";
-import { orderBlockRows, orderResultRows, type ListSortField } from "./ordering";
+import { inferOrderSemantics, orderRows, type SortKey } from "./ordering";
+import { useQueryVocabulary } from "./vocabulary";
 import { queryResultsAreOpen, rememberQueryResultsOpen, useQueryConditions } from "./presentation";
 import { planSummary, summaryLabel, type QuerySummary } from "./summary";
 import { useDeferredCommand } from "../shell/deferred-command";
@@ -281,6 +278,20 @@ function QueryPanelSurface({
     setReaderListSorts(null);
   }, [incomingPlanRef, session.graphId, viewExecutionKey]);
   const today = useToday();
+  const vocabulary = useQueryVocabulary();
+  // A block list orders by condition fields the core projects beside the
+  // columns. The table asks the same question, so switching layout never
+  // changes the request; a removed or unknown field simply stops applying.
+  const storedListSorts = readerListSorts ?? activeView.options.list_sort ?? [];
+  const orderFieldsKey = JSON.stringify(
+    plan?.subject === "block"
+      ? storedListSorts.flatMap((sort) => {
+          const field = fieldFromId(sort.field);
+          return field ? [field] : [];
+        })
+      : [],
+  );
+  const orderFields = useMemo<PlanField[]>(() => JSON.parse(orderFieldsKey), [orderFieldsKey]);
   // A built query runs from the plan in hand, so a result follows an edit
   // without waiting for the write that persists it. Without a plan there is only
   // the stored source, which still runs.
@@ -309,6 +320,7 @@ function QueryPanelSurface({
             kind: "built",
             plan,
             today,
+            ...(orderFields.length > 0 ? { order_fields: orderFields } : {}),
           }
         : unsupportedPlan
           ? null
@@ -317,7 +329,7 @@ function QueryPanelSurface({
               language: QUERY_LANGUAGE,
               source,
             },
-    [plan, source, today, unsupportedPlan],
+    [orderFields, plan, source, today, unsupportedPlan],
   );
   const {
     frame: incomingFrame,
@@ -411,12 +423,9 @@ function QueryPanelSurface({
   );
 
   const select = result && (result.kind === "built" || result.kind === "select") ? result : null;
-  // Stable across edits that do not change a property's type.
-  const typesKey = JSON.stringify([...graphPropertyTypes(state.snapshot)]);
-  const propertyTypes = useMemo<PropertyTypes>(() => new Map(JSON.parse(typesKey)), [typesKey]);
   const columns = useMemo(
-    () => (select ? resultColumns(select, activeView, message, propertyTypes) : []),
-    [select, activeView, message, propertyTypes],
+    () => (select ? resultColumns(select, activeView, message) : []),
+    [select, activeView, message],
   );
 
   /**
@@ -524,31 +533,72 @@ function QueryPanelSurface({
     );
     return stored.filter((sort) => orderableVariables.has(sort.variable));
   }, [activeView.options.sort, columns, readerTableSorts]);
-  const listSortFields = useMemo<ListSortField[]>(() => {
-    if (result?.kind !== "built" || result.subject !== "block") return [];
-    return queryFieldsFor(result.subject, graphPropertyKeys(state.snapshot)).map((field) => ({
-      id: queryFieldId(field),
-      field,
-      ordering: orderSemanticsForField(field, propertyTypes),
-    }));
-  }, [propertyTypes, result, state.snapshot]);
+  /** The fields a block list may order by: the builder's own field vocabulary. */
+  const listSortFields = useMemo(
+    () =>
+      result?.kind === "built" && result.subject === "block"
+        ? offeredFields(vocabulary, "block")
+        : [],
+    [result, vocabulary],
+  );
   const listSorts = useMemo(() => {
-    const stored = readerListSorts ?? activeView.options.list_sort ?? [];
-    const orderableFields = new Set(listSortFields.map((field) => field.id));
-    return stored.filter((sort) => orderableFields.has(sort.field));
-  }, [activeView.options.list_sort, listSortFields, readerListSorts]);
+    const orderableFields = new Set(listSortFields.map(queryFieldId));
+    return storedListSorts.filter((sort) => orderableFields.has(sort.field as never));
+  }, [listSortFields, storedListSorts]);
+  const tableKeys = useMemo(
+    () =>
+      new Map<string, SortKey>(
+        columns
+          .filter((column) => column.sortable)
+          .map((column) => [
+            column.variable,
+            {
+              ordering: column.ordering,
+              values: (row) => row.values[column.variable] ?? [],
+              time: column.timeColumn ? (row) => row.values[column.timeColumn!]?.[0] : undefined,
+            },
+          ]),
+      ),
+    [columns],
+  );
+  const listKeys = useMemo(
+    () =>
+      new Map<string, SortKey>(
+        (result?.kind === "built" ? (result.fields ?? []) : []).map((field) => [
+          field.id,
+          {
+            ordering: field.semantics.order,
+            values: (row) => row.fields[field.id] ?? [],
+            time: field.time_field ? (row) => row.fields[field.time_field!]?.[0] : undefined,
+          },
+        ]),
+      ),
+    [result],
+  );
   const activeOrigin = resultEditor.active?.origin.row;
   const activeRowPresent = activeOrigin
     ? resultRows.some((row) => row.key === activeOrigin.key)
     : true;
   const pinnedRow = activeOrigin && !activeRowPresent ? activeOrigin : null;
   const orderedTableRows = useMemo(
-    () => orderResultRows(resultRows, tableSorts, columns, cellContext),
-    [cellContext, columns, resultRows, tableSorts],
+    () =>
+      orderRows(
+        resultRows,
+        tableSorts.map((sort) => ({ key: sort.variable, descending: sort.descending })),
+        tableKeys,
+        cellContext,
+      ),
+    [cellContext, resultRows, tableKeys, tableSorts],
   );
   const orderedListRows = useMemo(
-    () => orderBlockRows(resultRows, listSorts, listSortFields, cellContext),
-    [cellContext, listSortFields, listSorts, resultRows],
+    () =>
+      orderRows(
+        resultRows,
+        listSorts.map((sort) => ({ key: sort.field, descending: sort.descending })),
+        listKeys,
+        cellContext,
+      ),
+    [cellContext, listKeys, listSorts, resultRows],
   );
   // A row being edited out of the answer stays where the reader is writing in
   // it: after the rows that preceded it, not appended or re-sorted below them.
@@ -570,11 +620,16 @@ function QueryPanelSurface({
   const summary = useMemo<QuerySummary>(
     () =>
       plan
-        ? planSummary(plan, { snapshot: state.snapshot, message, formatDate: formatJournalDate })
+        ? planSummary(plan, {
+            snapshot: state.snapshot,
+            message,
+            formatDate: formatJournalDate,
+            vocabulary,
+          })
         : unsupportedPlan
           ? { lead: message("query.unsupportedPlan"), detail: null }
           : { lead: "SPARQL", detail: null },
-    [plan, state.snapshot, message, formatJournalDate, unsupportedPlan],
+    [plan, state.snapshot, message, formatJournalDate, unsupportedPlan, vocabulary],
   );
 
   if (!document && !seedPlan) return null;
@@ -826,7 +881,7 @@ function QueryPanelSurface({
   const choices =
     choosesColumns && plan
       ? columnChoices(
-          columnSourcesFor(plan.subject, graphPropertyKeys(state.snapshot)),
+          offeredColumnSources(vocabulary, plan.subject),
           plan.columns,
           new Set(
             plan.columns
@@ -982,9 +1037,9 @@ function QueryPanelSurface({
     putCurrentView({ ...activeView, options: { ...activeView.options, ...patch } });
 
   const sortOptions = canonicalBlockView
-    ? listSortFields.map((descriptor) => ({
-        key: descriptor.id,
-        label: fieldLabel(descriptor.field, "block", message),
+    ? listSortFields.map((field) => ({
+        key: queryFieldId(field),
+        label: fieldLabel(field, "block", message),
       }))
     : columns.flatMap((column) =>
         column.sortable ? [{ key: column.variable, label: column.label }] : [],
@@ -1383,24 +1438,22 @@ export function resultColumns(
   select: RowsResult,
   view: QueryView,
   message: ReturnType<typeof useI18n>["message"],
-  types?: PropertyTypes,
 ): ResultColumn[] {
   const widths = new Map(view.columns.map((column) => [column.variable, column.width]));
   if (select.kind === "built") {
-    return select.columns.map((column) => {
-      const ordering = orderSemanticsForColumn(column, types);
-      return {
-        variable: column.id,
-        label: columnLabel(column, select.subject, message),
-        source: column.source,
-        timeColumn: column.time_column,
-        statusColumn: column.status_column,
-        ordering,
-        sortable: true,
-        numeric: ordering.kind === "number",
-        width: widths.get(column.id) ?? null,
-      };
-    });
+    // The descriptor says how each column orders and edits; nothing here infers it.
+    return select.columns.map((column) => ({
+      variable: column.id,
+      label: columnLabel(column, select.subject, message),
+      source: column.source,
+      timeColumn: column.time_column,
+      statusColumn: column.status_column,
+      ordering: column.semantics.order,
+      editable: column.semantics.editable,
+      sortable: true,
+      numeric: column.semantics.value === "number" || column.semantics.value === "integer",
+      width: widths.get(column.id) ?? null,
+    }));
   }
   return select.variables.map((variable) => {
     const ordering = inferOrderSemantics(select.rows.map((row) => row[variable]));

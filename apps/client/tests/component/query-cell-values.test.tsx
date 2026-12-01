@@ -15,7 +15,7 @@ const context: CellContext = {
 const column = (patch: Partial<ResultColumn>): ResultColumn => ({
   variable: "v",
   label: "v",
-  ordering: { kind: "text" },
+  ordering: { kind: "text", values: [], missing: "last" },
   sortable: true,
   numeric: false,
   width: null,

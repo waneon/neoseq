@@ -2,10 +2,9 @@ import { documentTitle } from "../../core-port/snapshot";
 // Localized context shared by the query heading, its conditions control, and settings.
 
 import type { GraphSnapshot } from "../../core-port/snapshot";
-import { stringChoicesOf } from "../../entities/properties";
 import { offeredChoices } from "../../entities/tasks";
+import type { QueryVocabulary } from "../../entities/query-vocabulary";
 import {
-  fieldType,
   operatorTakesRange,
   operatorTakesValue,
   type PlanCondition,
@@ -14,7 +13,6 @@ import {
   type PlanNode,
   type PlanValue,
   type QueryPlan,
-  graphPropertyTypes,
 } from "../../entities/query-plan";
 import type { MessageFunction } from "../../i18n";
 import {
@@ -47,7 +45,11 @@ export interface SummaryContext {
   message: MessageFunction;
   /** The reader's own journal format, so a date reads here as it reads in a cell. */
   formatDate: (date: string) => string;
+  /** What each field means, so a member or a choice is named by its type. */
+  vocabulary: QueryVocabulary;
 }
+
+type FieldContext = SummaryContext & { subject: QueryPlan["subject"] };
 
 export function planSummary(plan: QueryPlan, context: SummaryContext): QuerySummary {
   return {
@@ -108,31 +110,29 @@ export function conditionPhrase(
   context: SummaryContext,
 ): { field: string; operator: string; value: string | null } {
   const { message } = context;
+  const fieldContext = { ...context, subject };
   let value: string | null = null;
   if (operatorTakesValue(condition.op)) {
-    value = valueText(condition.field, condition.value, context);
+    value = valueText(condition.field, condition.value, fieldContext);
     if (operatorTakesRange(condition.op)) {
-      const upper = valueText(condition.field, condition.value2, context);
+      const upper = valueText(condition.field, condition.value2, fieldContext);
       value = value && upper ? `${value} ${message("query.and")} ${upper}` : "";
     }
   }
   return {
     field: fieldLabel(condition.field, subject, message),
+    // A comparison reads by what it compares, and the operand carries its type.
     operator: operatorLabel(
       condition.op,
       message,
-      fieldType(condition.field, graphPropertyTypes(context.snapshot)),
+      condition.value?.type === "number" ? "number" : null,
     ),
     value,
   };
 }
 
 /** One operand as a person wrote it: a name, a day, a choice — never a raw id. */
-function valueText(
-  field: PlanField,
-  value: PlanValue | undefined,
-  context: SummaryContext,
-): string {
+function valueText(field: PlanField, value: PlanValue | undefined, context: FieldContext): string {
   if (!value) return "";
   switch (value.type) {
     case "text":
@@ -153,7 +153,7 @@ function valueText(
   }
 }
 
-function describeList(field: PlanField, members: string[], context: SummaryContext): string {
+function describeList(field: PlanField, members: string[], context: FieldContext): string {
   const shown = members.slice(0, SHOWN_MEMBERS).map((member) => memberName(field, member, context));
   const rest = members.length - shown.length;
   if (rest > 0) shown.push(context.message("query.summaryMore", { count: rest }));
@@ -161,8 +161,8 @@ function describeList(field: PlanField, members: string[], context: SummaryConte
 }
 
 /** A list member is a bare id, so its name comes from the field's own type. */
-function memberName(field: PlanField, member: string, context: SummaryContext): string {
-  const type = fieldType(field, graphPropertyTypes(context.snapshot));
+function memberName(field: PlanField, member: string, context: FieldContext): string {
+  const type = context.vocabulary.field(context.subject, field)?.value;
   if (type === "tag") return tagName(member, context);
   if (type === "page") return pageName(member, context);
   return textOperand(field, member, context);
@@ -174,10 +174,10 @@ function memberName(field: PlanField, member: string, context: SummaryContext): 
  * own name; a field that does not was typed into, so it is quoted. `contains the`
  * hides where the operand starts and `contains “the”` does not.
  */
-function textOperand(field: PlanField, value: string, context: SummaryContext): string {
+function textOperand(field: PlanField, value: string, context: FieldContext): string {
   if (value.length === 0) return "";
-  const chosen =
-    field.kind === "property" && offeredChoices(field.key, stringChoicesOf(field.key)).length > 0;
+  const choices = context.vocabulary.field(context.subject, field)?.choices ?? [];
+  const chosen = field.kind === "property" && offeredChoices(field.key, choices).length > 0;
   return chosen
     ? choiceLabel(field.key, value, context.message)
     : context.message("query.summaryQuoted", { value });

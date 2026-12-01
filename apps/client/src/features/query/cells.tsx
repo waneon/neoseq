@@ -9,9 +9,14 @@
 
 import type { ReactNode } from "react";
 import { CheckIcon, MinusIcon } from "lucide-react";
-import type { QueryEntityRef, RdfTerm, QueryResult } from "../../generated/core-port";
+import type {
+  EditTarget,
+  OrderSemantics,
+  QueryEntityRef,
+  QueryResult,
+  RdfTerm,
+} from "../../generated/core-port";
 import type { GraphSnapshot } from "../../core-port/snapshot";
-import type { OrderSemantics } from "../../entities/query-ordering";
 import {
   findBlock,
   findOutline,
@@ -51,6 +56,8 @@ export type ResultRow = Record<string, RdfTerm[]>;
 export interface ResultViewRow {
   key: string;
   values: ResultRow;
+  /** Order field values the core projected beside the columns, by field id. */
+  fields: ResultRow;
   subject?: QueryEntityRef;
   subjectKey?: string;
 }
@@ -68,6 +75,8 @@ export interface ResultColumn {
   statusColumn?: string;
   /** The value's semantic order, kept separate from the words rendered below. */
   ordering: OrderSemantics;
+  /** The direct block field a cell writes through, as the core declares it. */
+  editable?: EditTarget;
   sortable: boolean;
   /** Numbers align to the end of their column; everything else to the start. */
   numeric: boolean;
@@ -111,8 +120,9 @@ export function resultViewRows(result: RowsResult): ResultViewRow[] {
       : result.rows.map((row) => ({
           subject: null,
           values: Object.fromEntries(Object.entries(row).map(([key, term]) => [key, [term]])),
+          fields: undefined,
         }));
-  return rows.map(({ values, subject: entity }) => {
+  return rows.map(({ values, fields, subject: entity }) => {
     const subject = entity ?? undefined;
     const subjectKey = subject ? entityRefKey(subject) : undefined;
     const terms = JSON.stringify(
@@ -124,6 +134,7 @@ export function resultViewRows(result: RowsResult): ResultViewRow[] {
     return {
       key: occurrence === 0 ? base : `${base}:${occurrence}`,
       values,
+      fields: fields ?? {},
       subject,
       subjectKey,
     };

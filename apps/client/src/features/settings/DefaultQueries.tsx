@@ -52,13 +52,11 @@ import {
 } from "../../entities/default-queries";
 import { useToday } from "../time/use-local-clock";
 import { QUERY_LANGUAGE } from "../../entities/query-document";
+import { columnSourceKey, offeredColumnSources } from "../../entities/query-vocabulary";
 import {
-  columnSourceKey,
-  columnSourcesFor,
   decodePlan,
   defaultPlan,
   encodePlan,
-  graphPropertyKeys,
   QUERY_PLAN_VERSION,
   withColumn,
   withoutColumn,
@@ -73,6 +71,7 @@ import {
   type ColumnChoice,
 } from "../query/QueryColumnsControl";
 import { planSummary, summaryLabel } from "../query/summary";
+import { useQueryVocabulary } from "../query/vocabulary";
 import { useNotify } from "../notify/context";
 import { useSession, useSessionSelector } from "../shell/session-context";
 import { useDeferredCommand } from "../shell/deferred-command";
@@ -225,12 +224,14 @@ function DefaultQueryRow({
     unsupportedPlan ? message("query.unsupportedPlan") : null,
   );
   const count = answerLabel(answer, null, message);
+  const vocabulary = useQueryVocabulary();
 
   const summary = plan
     ? planSummary(plan, {
         snapshot: state.snapshot,
         message,
         formatDate: formatJournalDate,
+        vocabulary,
       })
     : unsupportedPlan
       ? { lead: message("query.unsupportedPlan"), detail: null }
@@ -287,7 +288,7 @@ function DefaultQueryRow({
   // that state instead of claiming the hidden column is still shown.
   const choices = plan
     ? columnChoices(
-        columnSourcesFor(plan.subject, graphPropertyKeys(state.snapshot)),
+        offeredColumnSources(vocabulary, plan.subject),
         plan.columns,
         new Set(
           plan.columns

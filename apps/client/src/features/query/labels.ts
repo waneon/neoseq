@@ -7,6 +7,7 @@
 
 import type { MessageFunction } from "../../i18n";
 import type { QueryAnswer } from "./execution";
+import type { ValueKind } from "../../generated/core-port";
 import { TASK_PRIORITY_KEY, TASK_STATUS_KEY } from "../../entities/tasks";
 import { propertyDisplayName } from "../properties/property-display";
 import { priorityLabel, statusLabel } from "../tasks/labels";
@@ -15,7 +16,6 @@ import type {
   PlanColumnSource,
   PlanField,
   PlanFieldKind,
-  PlanFieldType,
   PlanOperator,
   PlanRelativeDate,
   PlanSubject,
@@ -62,7 +62,7 @@ export function fieldLabel(
 export function operatorLabel(
   op: PlanOperator,
   message: MessageFunction,
-  type?: PlanFieldType | null,
+  type?: ValueKind | null,
 ): string {
   if ((type === "number" || type === "integer") && NUMBER_ORDER.has(op)) {
     return message(`query.op.number.${op}` as `query.op.number.${"gt" | "gte" | "lt" | "lte"}`);
