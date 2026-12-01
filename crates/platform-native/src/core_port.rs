@@ -5,23 +5,31 @@ use domain::{
     CORE_PORT_VERSION, CloseGraphRequest, CloseGraphResponse, CorePortError, CorePortErrorCode,
     ExecuteRequest, ExecuteResponse, GraphId, OpenGraphRequest, OpenGraphResponse, QueryRequestDto,
     QueryResponseDto, ReadOutlineRequest, ReadOutlineResponse, ReadRequest, ReadResponse,
-    RecoveryDto, SaveStatusDto, StorageCapabilitiesDto, SubscribeRequest, SubscribeResponse,
+    RecoveryDto, StorageCapabilitiesDto, SubscribeRequest, SubscribeResponse,
 };
 use graph_core::{
-    EventBatch, GraphLocator, GraphRuntime, InMemoryClock, LocalGraphRepository, RecoveryError,
-    RuntimeError, RuntimePersistence, SCHEMA_VERSION, StorageErrorKind, recover_graph,
+    Completion, GraphLocator, GraphRuntime, Recovery, RuntimeError, StoredReplica, run,
 };
 use query::AuthoredQueryRequest;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-type NativeRuntime = GraphRuntime<SqliteGraphRepository, InMemoryClock>;
-const COMPACT_TAIL_UPDATES: u64 = 128;
-const COMPACT_TAIL_BYTES: u64 = 512 * 1024;
+/// One open graph: the runtime decides, SQLite performs its effects.
+struct NativeGraph {
+    runtime: GraphRuntime,
+    storage: SqliteGraphRepository,
+}
+
+impl NativeGraph {
+    fn finish(&mut self) -> Result<Completion, CorePortError> {
+        run(&mut self.runtime, &mut self.storage);
+        self.runtime.finish().map_err(port_error_of)
+    }
+}
 
 pub struct NativeCorePort {
     database_path: PathBuf,
-    runtimes: BTreeMap<String, NativeRuntime>,
+    graphs: BTreeMap<String, NativeGraph>,
     event_capacity: usize,
     tick: u64,
 }
@@ -30,7 +38,7 @@ impl NativeCorePort {
     pub fn new(database_path: impl Into<PathBuf>, event_capacity: usize) -> Self {
         Self {
             database_path: database_path.into(),
-            runtimes: BTreeMap::new(),
+            graphs: BTreeMap::new(),
             event_capacity,
             tick: 0,
         }
@@ -58,7 +66,7 @@ impl NativeCorePort {
             port_error(CorePortErrorCode::InvalidRequest, &error.to_string(), false)
         })?;
         let handle = format!("local:{}", graph_id.as_str());
-        if self.runtimes.contains_key(&handle) {
+        if self.graphs.contains_key(&handle) {
             return Err(port_error(
                 CorePortErrorCode::GraphAlreadyOpen,
                 "graph is already open in this CorePort",
@@ -66,7 +74,7 @@ impl NativeCorePort {
             ));
         }
         let opened_at = self.now();
-        let mut repository = SqliteGraphRepository::open(
+        let mut storage = SqliteGraphRepository::open(
             &self.database_path,
             GraphLocator {
                 graph_id: graph_id.clone(),
@@ -75,36 +83,24 @@ impl NativeCorePort {
             request.peer_id,
         )
         .map_err(map_storage_error)?;
-        let recovered_at = self.now();
-        let (core, recovery) =
-            recover_graph(&mut repository, graph_id, &recovered_at).map_err(map_recovery_error)?;
-        let recovered_metadata = repository.metadata().map_err(map_storage_error)?;
-        if recovered_metadata.schema_version != SCHEMA_VERSION
-            || repository
-                .checkpoints_descending()
-                .map_err(map_storage_error)?
-                .is_empty()
-        {
-            let checkpointed_at = self.now();
-            let through = recovered_metadata.next_sequence.saturating_sub(1);
-            repository
-                .install_checkpoint(
-                    &core.export_snapshot().map_err(map_core_error)?,
-                    through,
-                    &checkpointed_at,
-                )
-                .map_err(map_storage_error)?;
-        }
-        let summary = core.summary().map_err(map_core_error)?;
-        let capabilities = repository.capabilities();
-        let runtime = GraphRuntime::from_core(
-            core,
-            repository,
-            InMemoryClock::new("native-core-port"),
-            self.event_capacity,
+        let metadata = storage.metadata().map_err(map_storage_error)?;
+        let mut recovery = Recovery::start(
+            graph_id,
+            StoredReplica {
+                replica_id: metadata.replica_id,
+                schema_version: metadata.schema_version,
+            },
+            self.now(),
         )
-        .map_err(map_runtime_error)?;
-        self.runtimes.insert(handle.clone(), runtime);
+        .map_err(port_error_of)?;
+        run(&mut recovery, &mut storage);
+        let (runtime, recovery) = recovery
+            .finish(self.event_capacity)
+            .map_err(port_error_of)?;
+        let summary = runtime.read_summary().map_err(port_error_of)?;
+        let capabilities = storage.capabilities();
+        self.graphs
+            .insert(handle.clone(), NativeGraph { runtime, storage });
         Ok(OpenGraphResponse {
             graph_handle: handle,
             summary,
@@ -130,35 +126,28 @@ impl NativeCorePort {
                 true,
             ));
         }
-        let runtime = self.runtime_mut(&request.graph_handle)?;
-        let execution = runtime
-            .execute(request.command)
-            .map_err(map_runtime_error)?;
-        let save_status = match execution.persistence {
-            RuntimePersistence::Appended(receipt) => {
-                compact_after_append(runtime);
-                SaveStatusDto::SavedLocally {
-                    local_sequence: receipt.local_sequence,
-                    checksum: receipt.checksum,
-                }
-            }
-            RuntimePersistence::Unchanged => SaveStatusDto::Unchanged,
-            RuntimePersistence::Unsaved { kind, message } => SaveStatusDto::Unsaved {
-                error: map_runtime_error(RuntimeError::DirtyUnsaved { kind, message }),
-            },
+        let now = self.now();
+        let graph = self.graph_mut(&request.graph_handle)?;
+        let executed = graph
+            .runtime
+            .execute(request.command, &now)
+            .map_err(port_error_of)?;
+        let Completion::Saved(save_status) = graph.finish()? else {
+            return Err(unexpected_completion());
         };
         Ok(ExecuteResponse {
-            result: execution.result,
-            changes: execution.changes,
+            result: executed.result,
+            changes: executed.changes,
             save_status,
         })
     }
 
     pub fn read(&mut self, request: ReadRequest) -> Result<ReadResponse, CorePortError> {
         let summary = self
-            .runtime_mut(&request.graph_handle)?
+            .graph_mut(&request.graph_handle)?
+            .runtime
             .read_summary()
-            .map_err(map_runtime_error)?;
+            .map_err(port_error_of)?;
         Ok(ReadResponse { summary })
     }
 
@@ -167,9 +156,10 @@ impl NativeCorePort {
         request: ReadOutlineRequest,
     ) -> Result<ReadOutlineResponse, CorePortError> {
         let outline = self
-            .runtime_mut(&request.graph_handle)?
+            .graph_mut(&request.graph_handle)?
+            .runtime
             .read_outline(&request.owner)
-            .map_err(map_runtime_error)?;
+            .map_err(port_error_of)?;
         Ok(ReadOutlineResponse { outline })
     }
 
@@ -177,9 +167,10 @@ impl NativeCorePort {
         let query: AuthoredQueryRequest =
             serde_json::from_value(request.query).map_err(map_json_error)?;
         let result = self
-            .runtime_mut(&request.graph_handle)?
+            .graph_mut(&request.graph_handle)?
+            .runtime
             .query_authored(query)
-            .map_err(map_runtime_error)?;
+            .map_err(port_error_of)?;
         Ok(QueryResponseDto {
             result: serde_json::to_value(result).map_err(map_json_error)?,
         })
@@ -189,61 +180,21 @@ impl NativeCorePort {
         &mut self,
         request: SubscribeRequest,
     ) -> Result<SubscribeResponse, CorePortError> {
-        match self
-            .runtime_mut(&request.graph_handle)?
-            .subscribe(request.after_cursor)
-        {
-            EventBatch::Events {
-                events,
-                next_cursor,
-            } => Ok(SubscribeResponse {
-                events,
-                next_cursor,
-                resync_required: false,
-            }),
-            EventBatch::ResyncRequired { latest_cursor, .. } => Ok(SubscribeResponse {
-                events: Vec::new(),
-                next_cursor: latest_cursor,
-                resync_required: true,
-            }),
-        }
+        Ok(self
+            .graph_mut(&request.graph_handle)?
+            .runtime
+            .subscribe(request.after_cursor))
     }
 
     pub fn close_graph(
         &mut self,
         request: CloseGraphRequest,
     ) -> Result<CloseGraphResponse, CorePortError> {
-        if self
-            .runtimes
-            .get(&request.graph_handle)
-            .ok_or_else(graph_not_open)?
-            .is_dirty_unsaved()
-        {
-            return Err(port_error(
-                CorePortErrorCode::DirtyUnsaved,
-                "close rejected while an update is not durable",
-                true,
-            ));
-        }
-        let mut runtime = self
-            .runtimes
-            .remove(&request.graph_handle)
-            .ok_or_else(graph_not_open)?;
-        let metadata = runtime
-            .repository_mut()
-            .metadata()
-            .map_err(map_storage_error)?;
-        let through = metadata.next_sequence.saturating_sub(1);
-        let snapshot = runtime
-            .core()
-            .export_gc_checkpoint()
-            .map_err(map_core_error)?;
         let now = self.now();
-        runtime
-            .repository_mut()
-            .install_checkpoint(&snapshot, through, &now)
-            .map_err(map_storage_error)?;
-        runtime.close().map_err(map_runtime_error)?;
+        let graph = self.graph_mut(&request.graph_handle)?;
+        graph.runtime.close(&now).map_err(port_error_of)?;
+        graph.finish()?;
+        self.graphs.remove(&request.graph_handle);
         Ok(CloseGraphResponse { closed: true })
     }
 
@@ -253,20 +204,18 @@ impl NativeCorePort {
         graph_handle: &str,
         fault: FaultPoint,
     ) -> Result<(), CorePortError> {
-        self.runtime_mut(graph_handle)?
-            .repository_mut()
-            .inject_once(fault);
+        self.graph_mut(graph_handle)?.storage.inject_once(fault);
         Ok(())
     }
 
     pub fn retry_pending(&mut self, graph_handle: &str) -> Result<(), CorePortError> {
-        self.runtime_mut(graph_handle)?
-            .retry_pending()
-            .map_err(map_runtime_error)
+        let graph = self.graph_mut(graph_handle)?;
+        graph.runtime.retry_pending().map_err(port_error_of)?;
+        graph.finish().map(drop)
     }
 
-    fn runtime_mut(&mut self, handle: &str) -> Result<&mut NativeRuntime, CorePortError> {
-        self.runtimes.get_mut(handle).ok_or_else(graph_not_open)
+    fn graph_mut(&mut self, handle: &str) -> Result<&mut NativeGraph, CorePortError> {
+        self.graphs.get_mut(handle).ok_or_else(graph_not_open)
     }
 
     fn now(&mut self) -> String {
@@ -274,26 +223,6 @@ impl NativeCorePort {
         self.tick += 1;
         value
     }
-}
-
-/// Compaction is maintenance after the command is already durable. Any read,
-/// export, or checkpoint failure leaves the existing Base+Tail recoverable and
-/// must not turn the acknowledged command into an error.
-fn compact_after_append(runtime: &mut NativeRuntime) {
-    let Ok(metadata) = runtime.repository_mut().metadata() else {
-        return;
-    };
-    if metadata.tail_count < COMPACT_TAIL_UPDATES && metadata.tail_bytes < COMPACT_TAIL_BYTES {
-        return;
-    }
-    let Ok(checkpoint) = runtime.core().export_gc_checkpoint() else {
-        return;
-    };
-    let _ = runtime.repository_mut().install_checkpoint(
-        &checkpoint,
-        metadata.next_sequence.saturating_sub(1),
-        &metadata.updated_at,
-    );
 }
 
 fn graph_not_open() -> CorePortError {
@@ -304,91 +233,20 @@ fn graph_not_open() -> CorePortError {
     )
 }
 
-fn map_runtime_error(error: RuntimeError) -> CorePortError {
-    match error {
-        RuntimeError::DirtyUnsaved { kind, message } => {
-            // The stage matters more than the repository cause here: the
-            // command already changed memory and exact bytes are pending.
-            // Storage-full remains distinct because the save surface gives it
-            // dedicated remediation; every other cause shares one pending
-            // state so clients cannot mistake the command for rejected.
-            let (code, retryable) = match kind {
-                StorageErrorKind::Full => (CorePortErrorCode::StorageFull, true),
-                StorageErrorKind::Corrupt | StorageErrorKind::NotFound => {
-                    (CorePortErrorCode::DirtyUnsaved, false)
-                }
-                StorageErrorKind::Busy
-                | StorageErrorKind::Unavailable
-                | StorageErrorKind::Other => (CorePortErrorCode::DirtyUnsaved, true),
-            };
-            port_error(code, &message, retryable)
-        }
-        RuntimeError::Core(error) => map_core_error(error),
-        RuntimeError::Query(error) => map_query_error(error),
-        RuntimeError::ZeroEventCapacity => port_error(
-            CorePortErrorCode::InvalidRequest,
-            "event capacity must be positive",
-            false,
-        ),
-    }
+fn unexpected_completion() -> CorePortError {
+    port_error(
+        CorePortErrorCode::Internal,
+        "the runtime finished a different operation",
+        false,
+    )
 }
 
-fn map_query_error(error: query::QueryError) -> CorePortError {
-    let code = match error {
-        query::QueryError::SourceBudget
-        | query::QueryError::BindingBudget
-        | query::QueryError::AlgebraBudget
-        | query::QueryError::RowBudget
-        | query::QueryError::ResultBudget => CorePortErrorCode::QueryBudgetExceeded,
-        query::QueryError::Index(_) => CorePortErrorCode::Internal,
-        _ => CorePortErrorCode::InvalidQuery,
-    };
-    port_error(code, &error.to_string(), false)
-}
-
-fn map_core_error(error: graph_core::CoreError) -> CorePortError {
-    port_error(error.port_code(), &error.to_string(), false)
+fn port_error_of(error: RuntimeError) -> CorePortError {
+    error.port_error()
 }
 
 fn map_storage_error(error: SqliteRepositoryError) -> CorePortError {
-    let (code, retryable) = match error {
-        SqliteRepositoryError::Busy => (CorePortErrorCode::StorageBusy, true),
-        SqliteRepositoryError::DiskFull => (CorePortErrorCode::StorageFull, true),
-        SqliteRepositoryError::Corrupt(_) => (CorePortErrorCode::StorageCorrupt, false),
-        SqliteRepositoryError::NotFound => (CorePortErrorCode::GraphNotOpen, false),
-        #[cfg(debug_assertions)]
-        SqliteRepositoryError::Injected(_) => (CorePortErrorCode::Internal, true),
-        SqliteRepositoryError::Sqlite(_) => (CorePortErrorCode::Internal, true),
-    };
-    port_error(code, &error.to_string(), retryable)
-}
-
-fn map_recovery_error(error: RecoveryError) -> CorePortError {
-    let (code, retryable) = match &error {
-        RecoveryError::Core(graph_core::CoreError::UnsupportedSchema(_)) => {
-            (CorePortErrorCode::UnsupportedSchema, false)
-        }
-        RecoveryError::Core(_) => (CorePortErrorCode::StorageCorrupt, false),
-        RecoveryError::NoValidCheckpoint
-        | RecoveryError::Repository {
-            kind: StorageErrorKind::Corrupt,
-            ..
-        } => (CorePortErrorCode::StorageCorrupt, false),
-        RecoveryError::Repository {
-            kind: StorageErrorKind::Busy,
-            ..
-        } => (CorePortErrorCode::StorageBusy, true),
-        RecoveryError::Repository {
-            kind: StorageErrorKind::Full,
-            ..
-        } => (CorePortErrorCode::StorageFull, true),
-        RecoveryError::Repository {
-            kind: StorageErrorKind::NotFound,
-            ..
-        } => (CorePortErrorCode::GraphNotOpen, false),
-        RecoveryError::Repository { .. } => (CorePortErrorCode::Internal, true),
-    };
-    port_error(code, &error.to_string(), retryable)
+    error.port_error()
 }
 
 fn map_json_error(error: serde_json::Error) -> CorePortError {
@@ -437,47 +295,43 @@ mod tests {
         ];
 
         for (error, expected) in cases {
-            let mapped = map_core_error(error);
+            let mapped = port_error_of(RuntimeError::Core(error));
             assert_eq!(mapped.code, expected);
             assert!(!mapped.retryable);
         }
     }
 
     #[test]
-    fn dirty_write_preserves_the_pending_stage_and_retryability() {
+    fn storage_failures_keep_their_retryability() {
         let cases = [
             (
-                StorageErrorKind::Busy,
-                CorePortErrorCode::DirtyUnsaved,
-                true,
-            ),
-            (StorageErrorKind::Full, CorePortErrorCode::StorageFull, true),
-            (
-                StorageErrorKind::Corrupt,
-                CorePortErrorCode::DirtyUnsaved,
-                false,
-            ),
-            (
-                StorageErrorKind::NotFound,
-                CorePortErrorCode::DirtyUnsaved,
-                false,
-            ),
-            (
-                StorageErrorKind::Unavailable,
-                CorePortErrorCode::DirtyUnsaved,
+                SqliteRepositoryError::Busy,
+                CorePortErrorCode::StorageBusy,
                 true,
             ),
             (
-                StorageErrorKind::Other,
-                CorePortErrorCode::DirtyUnsaved,
+                SqliteRepositoryError::DiskFull,
+                CorePortErrorCode::StorageFull,
+                true,
+            ),
+            (
+                SqliteRepositoryError::Corrupt("bad page".to_owned()),
+                CorePortErrorCode::StorageCorrupt,
+                false,
+            ),
+            (
+                SqliteRepositoryError::NotFound,
+                CorePortErrorCode::GraphNotOpen,
+                false,
+            ),
+            (
+                SqliteRepositoryError::Sqlite("io".to_owned()),
+                CorePortErrorCode::Internal,
                 true,
             ),
         ];
-        for (kind, code, retryable) in cases {
-            let mapped = map_runtime_error(RuntimeError::DirtyUnsaved {
-                kind,
-                message: "write failed".to_owned(),
-            });
+        for (error, code, retryable) in cases {
+            let mapped = map_storage_error(error);
             assert_eq!(mapped.code, code);
             assert_eq!(mapped.retryable, retryable);
         }

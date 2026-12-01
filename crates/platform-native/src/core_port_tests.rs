@@ -204,14 +204,14 @@ fn core_port_native_contract_suite_matches_current_golden() {
     assert!(!subscribed.resync_required);
     assert!(matches!(
         &subscribed.events[0].kind,
-        graph_core::GraphEventKind::Semantic {
+        domain::GraphEventKind::Semantic {
             name: graph_core::SemanticEvent::PageEnsured,
             ..
         }
     ));
     assert!(matches!(
         &subscribed.events[1].kind,
-        graph_core::GraphEventKind::SavedLocally { .. }
+        domain::GraphEventKind::SavedLocally { .. }
     ));
     assert_eq!(
         golden["transcript"]["subscribe"],
@@ -455,4 +455,52 @@ fn core_port_native_unsupported_schema_has_stable_code() {
             .code,
         CorePortErrorCode::UnsupportedSchema
     );
+}
+
+/// A second port on the same database that closes after the writer moved on
+/// must not install a Base claiming the writer's newer updates, as the
+/// browser corpus checks for a second tab.
+#[test]
+fn core_port_native_stale_reader_close_keeps_the_writers_updates() {
+    let database = TempDb::new();
+    let mut writer = NativeCorePort::new(&database.0, 8);
+    let mut reader = NativeCorePort::new(&database.0, 8);
+    let written = writer
+        .open_graph(open_request("stale-reader", 121))
+        .unwrap();
+    let execute = |port: &mut NativeCorePort, page: &str| {
+        port.execute(ExecuteRequest {
+            graph_handle: written.graph_handle.clone(),
+            command: command("stale-reader", &format!("create-{page}"), page),
+            timeout_ms: 1_000,
+        })
+        .unwrap()
+    };
+    execute(&mut writer, "first");
+    let read = reader
+        .open_graph(open_request("stale-reader", 122))
+        .unwrap();
+    execute(&mut writer, "second");
+    execute(&mut writer, "third");
+    reader
+        .close_graph(CloseGraphRequest {
+            graph_handle: read.graph_handle,
+        })
+        .unwrap();
+    writer
+        .close_graph(CloseGraphRequest {
+            graph_handle: written.graph_handle.clone(),
+        })
+        .unwrap();
+
+    let mut fresh = NativeCorePort::new(&database.0, 8);
+    let reopened = fresh.open_graph(open_request("stale-reader", 123)).unwrap();
+    let mut titles: Vec<_> = reopened
+        .summary
+        .pages
+        .iter()
+        .map(|page| page.title.clone())
+        .collect();
+    titles.sort();
+    assert_eq!(titles, ["first", "second", "third"]);
 }

@@ -145,27 +145,7 @@ fn map_core_error(error: graph_core::CoreError) -> CorePortError {
 }
 
 fn map_runtime_error(error: graph_core::RuntimeError) -> CorePortError {
-    match error {
-        graph_core::RuntimeError::Core(error) => map_core_error(error),
-        graph_core::RuntimeError::Query(error) => map_query_error(error),
-        graph_core::RuntimeError::DirtyUnsaved { kind, message } => {
-            let (code, retryable) = match kind {
-                graph_core::StorageErrorKind::Full => (CorePortErrorCode::StorageFull, true),
-                graph_core::StorageErrorKind::Corrupt | graph_core::StorageErrorKind::NotFound => {
-                    (CorePortErrorCode::DirtyUnsaved, false)
-                }
-                graph_core::StorageErrorKind::Busy
-                | graph_core::StorageErrorKind::Unavailable
-                | graph_core::StorageErrorKind::Other => (CorePortErrorCode::DirtyUnsaved, true),
-            };
-            port_error(code, message, retryable)
-        }
-        graph_core::RuntimeError::ZeroEventCapacity => port_error(
-            CorePortErrorCode::InvalidRequest,
-            "event capacity must be positive",
-            false,
-        ),
-    }
+    error.port_error()
 }
 
 fn js_core_error(error: graph_core::CoreError) -> JsValue {

@@ -1,8 +1,11 @@
 use crate::{FaultPoint, SQLITE_SCHEMA_VERSION, SqliteGraphRepository, SqliteRepositoryError};
-use domain::{Command, CommandEnvelope, CommandId, GraphId, PageId};
+use domain::{
+    Command, CommandEnvelope, CommandId, CommandResult, GraphChanges, GraphId, GraphSnapshot,
+    GraphSummary, PageId, SaveStatusDto,
+};
 use graph_core::{
-    GraphCore, GraphLocator, GraphRepository, GraphRuntime, InMemoryClock, LocalGraphRepository,
-    RuntimePersistence, recover_graph,
+    Completion, GraphCore, GraphLocator, GraphRuntime, Recovery, RecoveryReport, RuntimeError,
+    StoredReplica, run,
 };
 use rusqlite::{Connection, params};
 use std::path::{Path, PathBuf};
@@ -42,39 +45,106 @@ fn envelope(graph: &GraphId, command_id: &str, command: Command) -> CommandEnvel
     }
 }
 
-fn open(
-    path: &Path,
-    graph: &GraphId,
-    peer: u64,
-) -> (
-    GraphRuntime<SqliteGraphRepository, InMemoryClock>,
-    graph_core::RecoveryReport,
-) {
-    let mut repository = SqliteGraphRepository::open(
+/// The runtime with SQLite performing its effects, as the native port runs it.
+struct Native {
+    runtime: GraphRuntime,
+    repository: SqliteGraphRepository,
+}
+
+struct Execution {
+    result: CommandResult,
+    changes: GraphChanges,
+    persistence: SaveStatusDto,
+}
+
+const NOW: &str = "2026-08-03T12:00:03Z";
+
+impl Native {
+    fn recover(mut repository: SqliteGraphRepository, graph: &GraphId) -> (Self, RecoveryReport) {
+        let metadata = repository.metadata().unwrap();
+        let mut recovery = Recovery::start(
+            graph.clone(),
+            StoredReplica {
+                replica_id: metadata.replica_id,
+                schema_version: metadata.schema_version,
+            },
+            "2026-08-03T12:00:01Z",
+        )
+        .unwrap();
+        run(&mut recovery, &mut repository);
+        let (runtime, report) = recovery.finish(32).unwrap();
+        (
+            Self {
+                runtime,
+                repository,
+            },
+            report,
+        )
+    }
+
+    fn execute(&mut self, command: CommandEnvelope) -> Result<Execution, RuntimeError> {
+        let executed = self.runtime.execute(command, NOW)?;
+        run(&mut self.runtime, &mut self.repository);
+        let Completion::Saved(persistence) = self.runtime.finish()? else {
+            panic!("a command completes as saved");
+        };
+        Ok(Execution {
+            result: executed.result,
+            changes: executed.changes,
+            persistence,
+        })
+    }
+
+    fn retry_pending(&mut self) -> Result<(), RuntimeError> {
+        self.runtime.retry_pending()?;
+        run(&mut self.runtime, &mut self.repository);
+        self.runtime.finish().map(drop)
+    }
+
+    fn close(mut self) -> Result<SqliteGraphRepository, RuntimeError> {
+        self.runtime.close(NOW)?;
+        run(&mut self.runtime, &mut self.repository);
+        self.runtime.finish()?;
+        Ok(self.repository)
+    }
+
+    fn core(&self) -> &GraphCore {
+        self.runtime.core()
+    }
+
+    fn repository(&self) -> &SqliteGraphRepository {
+        &self.repository
+    }
+
+    fn repository_mut(&mut self) -> &mut SqliteGraphRepository {
+        &mut self.repository
+    }
+
+    fn read(&self) -> GraphSnapshot {
+        self.runtime.read().unwrap()
+    }
+
+    fn read_summary(&self) -> GraphSummary {
+        self.runtime.read_summary().unwrap()
+    }
+
+    fn is_dirty_unsaved(&self) -> bool {
+        self.runtime.is_dirty_unsaved()
+    }
+}
+
+fn open(path: &Path, graph: &GraphId, peer: u64) -> (Native, RecoveryReport) {
+    let repository = SqliteGraphRepository::open(
         path,
         GraphLocator::local(graph.clone()),
         "2026-08-03T12:00:00Z",
         peer,
     )
     .unwrap();
-    let (core, report) =
-        recover_graph(&mut repository, graph.clone(), "2026-08-03T12:00:01Z").unwrap();
-    if repository.checkpoints_descending().unwrap().is_empty() {
-        repository
-            .install_checkpoint(
-                &core.export_gc_checkpoint().unwrap(),
-                0,
-                "2026-08-03T12:00:02Z",
-            )
-            .unwrap();
-    }
-    (
-        GraphRuntime::from_core(core, repository, InMemoryClock::new("native-step3"), 32).unwrap(),
-        report,
-    )
+    Native::recover(repository, graph)
 }
 
-fn ensure_page(runtime: &mut GraphRuntime<SqliteGraphRepository, InMemoryClock>, graph: &GraphId) {
+fn ensure_page(runtime: &mut Native, graph: &GraphId) {
     runtime
         .execute(envelope(
             graph,
@@ -281,12 +351,9 @@ fn sqlite_v1_open_normalizes_legacy_tail_counters_before_next_compaction_decisio
     assert_eq!(normalized.tail_count, 0);
     assert_eq!(repository.update_count().unwrap(), COMPACTION_THRESHOLD);
 
-    let (core, report) =
-        recover_graph(&mut repository, graph.clone(), "2026-08-03T12:05:01Z").unwrap();
+    let (mut reopened, report) = Native::recover(repository, &graph);
     assert_eq!(report.checkpoint_sequence, checkpoint_sequence);
     assert_eq!(report.replayed_updates, 0);
-    let mut reopened =
-        GraphRuntime::from_core(core, repository, InMemoryClock::new("normalized-v1"), 32).unwrap();
     reopened
         .execute(envelope(
             &graph,
@@ -329,7 +396,7 @@ fn recovery_starts_a_fresh_undo_session_before_new_durable_edits() {
         .unwrap();
     assert!(matches!(
         first_session_undo.persistence,
-        RuntimePersistence::Appended(_)
+        SaveStatusDto::SavedLocally { .. }
     ));
     assert_eq!(reopened.core().summary().unwrap().pages[0].title, "Home");
     reopened
@@ -353,7 +420,7 @@ fn recovery_starts_a_fresh_undo_session_before_new_durable_edits() {
     let old_session = durable
         .execute(envelope(&graph, "old-session-undo", Command::Undo))
         .unwrap();
-    assert_eq!(old_session.persistence, RuntimePersistence::Unchanged);
+    assert_eq!(old_session.persistence, SaveStatusDto::Unchanged);
     durable
         .execute(envelope(
             &graph,
@@ -369,7 +436,7 @@ fn recovery_starts_a_fresh_undo_session_before_new_durable_edits() {
         .unwrap();
     assert!(matches!(
         current_session.persistence,
-        RuntimePersistence::Appended(_)
+        SaveStatusDto::SavedLocally { .. }
     ));
     assert_eq!(
         durable.core().summary().unwrap().pages[0].title,
@@ -395,10 +462,7 @@ fn persistence_append_faults_preserve_dirty_bytes_and_after_commit_is_idempotent
             },
         ))
         .unwrap();
-    assert!(matches!(
-        before.persistence,
-        RuntimePersistence::Unsaved { .. }
-    ));
+    assert!(matches!(before.persistence, SaveStatusDto::Unsaved { .. }));
     assert_eq!(
         before.result.created_page,
         Some(PageId::new("before").unwrap())
@@ -424,10 +488,7 @@ fn persistence_append_faults_preserve_dirty_bytes_and_after_commit_is_idempotent
             },
         ))
         .unwrap();
-    assert!(matches!(
-        after.persistence,
-        RuntimePersistence::Unsaved { .. }
-    ));
+    assert!(matches!(after.persistence, SaveStatusDto::Unsaved { .. }));
     assert_eq!(
         after.result.created_page,
         Some(PageId::new("after").unwrap())
@@ -442,10 +503,10 @@ fn persistence_append_faults_preserve_dirty_bytes_and_after_commit_is_idempotent
     assert_eq!(runtime.repository().update_count().unwrap(), 2);
     assert_eq!(runtime.core().frontier(), applied_frontier);
     assert!(!runtime.is_dirty_unsaved());
-    let summary = runtime.read_summary().unwrap();
+    let summary = runtime.read_summary();
     drop(runtime);
     let (reopened, _) = open(database.path(), &graph, 52);
-    assert_eq!(reopened.read_summary().unwrap(), summary);
+    assert_eq!(reopened.read_summary(), summary);
 }
 
 #[test]
@@ -606,11 +667,11 @@ fn persistence_explicit_delete_removes_only_the_target_graph() {
     ensure_page(&mut first_runtime, &first);
     let (mut second_runtime, _) = open(database.path(), &second, 82);
     ensure_page(&mut second_runtime, &second);
-    let (first_repository, _) = first_runtime.close().unwrap();
+    let first_repository = first_runtime.close().unwrap();
     first_repository.delete_local().unwrap();
     drop(second_runtime);
 
     let (restored, report) = open(database.path(), &second, 83);
     assert_eq!(report.replayed_updates, 1);
-    assert_eq!(restored.read().unwrap().pages.len(), 1);
+    assert_eq!(restored.read().pages.len(), 1);
 }

@@ -1,7 +1,7 @@
+use domain::{CorePortError, CorePortErrorCode};
 use graph_core::{
-    AppendReceipt, CheckpointRecord, GraphLocator, GraphMetadata, GraphRepository,
-    LocalGraphRepository, QuarantineRecord, SCHEMA_VERSION, StorageCapabilities, StorageErrorKind,
-    UpdateRecord, checksum,
+    AppendReceipt, CheckpointRecord, GraphLocator, GraphMetadata, QuarantineRecord, RuntimeStorage,
+    SCHEMA_VERSION, StorageCapabilities, StoredState, UpdateRecord, checksum,
 };
 use rusqlite::{Connection, ErrorCode, OptionalExtension, Transaction, params};
 use std::path::Path;
@@ -208,26 +208,13 @@ impl SqliteGraphRepository {
     }
 }
 
-impl GraphRepository for SqliteGraphRepository {
-    type Error = SqliteRepositoryError;
-
-    fn error_kind(error: &Self::Error) -> StorageErrorKind {
-        match error {
-            SqliteRepositoryError::Busy => StorageErrorKind::Busy,
-            SqliteRepositoryError::DiskFull => StorageErrorKind::Full,
-            SqliteRepositoryError::Corrupt(_) => StorageErrorKind::Corrupt,
-            SqliteRepositoryError::NotFound => StorageErrorKind::NotFound,
-            #[cfg(debug_assertions)]
-            SqliteRepositoryError::Injected(_) => StorageErrorKind::Unavailable,
-            SqliteRepositoryError::Sqlite(_) => StorageErrorKind::Unavailable,
-        }
-    }
-
-    fn append_update(
+/// The storage operations the runtime asks for. Each is one transaction.
+impl SqliteGraphRepository {
+    pub fn append_update(
         &mut self,
         update: &[u8],
         created_at: &str,
-    ) -> Result<AppendReceipt, Self::Error> {
+    ) -> Result<AppendReceipt, SqliteRepositoryError> {
         #[cfg(debug_assertions)]
         {
             self.injected_storage_fault()?;
@@ -280,10 +267,8 @@ impl GraphRepository for SqliteGraphRepository {
             checksum: digest,
         })
     }
-}
 
-impl LocalGraphRepository for SqliteGraphRepository {
-    fn metadata(&mut self) -> Result<GraphMetadata, Self::Error> {
+    pub fn metadata(&mut self) -> Result<GraphMetadata, SqliteRepositoryError> {
         #[cfg(debug_assertions)]
         if self.take_fault(FaultPoint::MetadataRead) {
             return Err(SqliteRepositoryError::Injected("metadata-read"));
@@ -331,7 +316,9 @@ impl LocalGraphRepository for SqliteGraphRepository {
         })
     }
 
-    fn checkpoints_descending(&mut self) -> Result<Vec<CheckpointRecord>, Self::Error> {
+    pub fn checkpoints_descending(
+        &mut self,
+    ) -> Result<Vec<CheckpointRecord>, SqliteRepositoryError> {
         let mut statement = self
             .connection
             .prepare(
@@ -354,7 +341,10 @@ impl LocalGraphRepository for SqliteGraphRepository {
             .map_err(SqliteRepositoryError::from)
     }
 
-    fn updates_after(&mut self, local_sequence: u64) -> Result<Vec<UpdateRecord>, Self::Error> {
+    pub fn updates_after(
+        &mut self,
+        local_sequence: u64,
+    ) -> Result<Vec<UpdateRecord>, SqliteRepositoryError> {
         let mut statement = self
             .connection
             .prepare(
@@ -381,12 +371,12 @@ impl LocalGraphRepository for SqliteGraphRepository {
             .map_err(SqliteRepositoryError::from)
     }
 
-    fn install_checkpoint(
+    pub fn install_checkpoint(
         &mut self,
         checkpoint: &[u8],
         local_sequence: u64,
         created_at: &str,
-    ) -> Result<String, Self::Error> {
+    ) -> Result<String, SqliteRepositoryError> {
         #[cfg(debug_assertions)]
         {
             self.injected_storage_fault()?;
@@ -502,7 +492,7 @@ impl LocalGraphRepository for SqliteGraphRepository {
         Ok(digest)
     }
 
-    fn quarantine(&mut self, record: &QuarantineRecord) -> Result<(), Self::Error> {
+    pub fn quarantine(&mut self, record: &QuarantineRecord) -> Result<(), SqliteRepositoryError> {
         self.connection
             .execute(
                 "INSERT INTO graph_quarantine(
@@ -526,13 +516,13 @@ impl LocalGraphRepository for SqliteGraphRepository {
         Ok(())
     }
 
-    fn repair_corrupt_tail(
+    pub fn repair_corrupt_tail(
         &mut self,
         checkpoint: &[u8],
         valid_through: u64,
         records: &[QuarantineRecord],
         created_at: &str,
-    ) -> Result<String, Self::Error> {
+    ) -> Result<String, SqliteRepositoryError> {
         let digest = checksum(checkpoint);
         let transaction = self
             .connection
@@ -631,7 +621,7 @@ impl LocalGraphRepository for SqliteGraphRepository {
         Ok(digest)
     }
 
-    fn quarantined(&mut self) -> Result<Vec<QuarantineRecord>, Self::Error> {
+    pub fn quarantined(&mut self) -> Result<Vec<QuarantineRecord>, SqliteRepositoryError> {
         let mut statement = self
             .connection
             .prepare(
@@ -657,7 +647,7 @@ impl LocalGraphRepository for SqliteGraphRepository {
             .map_err(SqliteRepositoryError::from)
     }
 
-    fn delete_local(mut self) -> Result<(), Self::Error> {
+    pub fn delete_local(mut self) -> Result<(), SqliteRepositoryError> {
         let transaction = self
             .connection
             .transaction()
@@ -678,13 +668,95 @@ impl LocalGraphRepository for SqliteGraphRepository {
         transaction.commit().map_err(SqliteRepositoryError::from)
     }
 
-    fn capabilities(&self) -> StorageCapabilities {
+    pub fn capabilities(&self) -> StorageCapabilities {
         StorageCapabilities {
             durable: true,
             persisted: Some(true),
             quota_bytes: None,
             usage_bytes: None,
         }
+    }
+}
+
+impl SqliteRepositoryError {
+    /// The CorePort error this storage failure is reported as.
+    pub fn port_error(&self) -> CorePortError {
+        let (code, retryable) = match self {
+            Self::Busy => (CorePortErrorCode::StorageBusy, true),
+            Self::DiskFull => (CorePortErrorCode::StorageFull, true),
+            Self::Corrupt(_) => (CorePortErrorCode::StorageCorrupt, false),
+            Self::NotFound => (CorePortErrorCode::GraphNotOpen, false),
+            #[cfg(debug_assertions)]
+            Self::Injected(_) => (CorePortErrorCode::Internal, true),
+            Self::Sqlite(_) => (CorePortErrorCode::Internal, true),
+        };
+        CorePortError {
+            code,
+            message: self.to_string(),
+            retryable,
+        }
+    }
+}
+
+fn port(error: SqliteRepositoryError) -> CorePortError {
+    error.port_error()
+}
+
+/// SQLite performs the runtime's effects. The native adapter does not sync,
+/// so outbox and history replacement keep their unsupported defaults.
+impl RuntimeStorage for SqliteGraphRepository {
+    fn append_update(
+        &mut self,
+        update: &[u8],
+        created_at: &str,
+        _outbox_base: Option<&[u8]>,
+    ) -> Result<AppendReceipt, CorePortError> {
+        Self::append_update(self, update, created_at).map_err(port)
+    }
+
+    fn stored_state(&mut self) -> Result<StoredState, CorePortError> {
+        let metadata = self.metadata().map_err(port)?;
+        Ok(StoredState {
+            compacted_through: metadata.compacted_through,
+            tail_count: metadata.tail_count,
+            tail_bytes: metadata.tail_bytes,
+            history_epoch: metadata.history_epoch,
+        })
+    }
+
+    fn checkpoints_descending(&mut self) -> Result<Vec<CheckpointRecord>, CorePortError> {
+        Self::checkpoints_descending(self).map_err(port)
+    }
+
+    fn updates_after(&mut self, local_sequence: u64) -> Result<Vec<UpdateRecord>, CorePortError> {
+        Self::updates_after(self, local_sequence).map_err(port)
+    }
+
+    fn install_checkpoint(
+        &mut self,
+        checkpoint: &[u8],
+        through: u64,
+        created_at: &str,
+    ) -> Result<(), CorePortError> {
+        Self::install_checkpoint(self, checkpoint, through, created_at)
+            .map(drop)
+            .map_err(port)
+    }
+
+    fn quarantine(&mut self, record: &QuarantineRecord) -> Result<(), CorePortError> {
+        Self::quarantine(self, record).map_err(port)
+    }
+
+    fn repair_corrupt_tail(
+        &mut self,
+        checkpoint: &[u8],
+        valid_through: u64,
+        records: &[QuarantineRecord],
+        created_at: &str,
+    ) -> Result<(), CorePortError> {
+        Self::repair_corrupt_tail(self, checkpoint, valid_through, records, created_at)
+            .map(drop)
+            .map_err(port)
     }
 }
 

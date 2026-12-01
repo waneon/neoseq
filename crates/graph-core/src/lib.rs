@@ -29,11 +29,12 @@ pub mod server {
 }
 pub use domain::SemanticEvent;
 pub use persistence::{
-    AppendReceipt, CheckpointRecord, GraphLocator, GraphMetadata, LocalGraphRepository,
-    QuarantineRecord, RecoveryError, RecoveryReport, StorageCapabilities, StorageErrorKind,
-    UpdateRecord, checksum, recover_graph, valid_checksum,
+    AppendReceipt, CheckpointRecord, GraphLocator, GraphMetadata, QuarantineRecord, RecoveryReport,
+    StorageCapabilities, UpdateRecord, checksum, valid_checksum,
 };
 pub use runtime::{
-    Clock, EventBatch, EventSource, GraphEvent, GraphEventKind, GraphRepository, GraphRuntime,
-    InMemoryClock, RuntimeError, RuntimeExecution, RuntimePersistence, apply_index_changes,
+    COMPACT_TAIL_BYTES, COMPACT_TAIL_UPDATES, Completion, DEFAULT_EVENT_CAPACITY, Effect, Executed,
+    FRAME_UPDATE_BYTES, FRAME_UPDATES, GraphRuntime, Machine, OutboundUpdate, OutboxRecord,
+    Outcome, Recovery, RuntimeError, RuntimeStorage, StoredReplica, StoredState, SyncState,
+    apply_index_changes, checkpoint_through, perform, query_code, run,
 };
