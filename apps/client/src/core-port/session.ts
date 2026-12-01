@@ -24,7 +24,7 @@ import {
   type SavedReceipt,
   type RemoteReceipt,
   type SyncState,
-} from "../core-worker";
+} from "../core-port/port";
 import type { RemoteGraphConnection } from "./directory";
 import {
   SyncAgent,
@@ -32,21 +32,17 @@ import {
   type PeerPresence,
   type RemoteSyncState,
   type SyncAgentPort,
-} from "../features/sync/SyncAgent";
+} from "../sync/SyncAgent";
 import type { Command } from "./commands";
 import { envelope } from "./commands";
 import type { GraphChanges, GraphSnapshot, OutlineOwner } from "./snapshot";
 import { EMPTY_SNAPSHOT, findBlock, mergeOutline, mergeSummary, outlineOwnerKey } from "./snapshot";
 import { applyContentUpdates } from "./content-patch";
 import { forgetUnsaved, keepUnsaved, readUnsaved, type UnsavedEdit } from "./unsaved";
-import {
-  contentAtoms,
-  contentEditCommand,
-  sameContent,
-} from "../features/blocks/editor/content-buffer";
+import { contentAtoms, contentEditCommand, sameContent } from "../content/content-buffer";
 import { acquireLease, type Lease, type LeaseMode } from "./lease";
 import { ProvisionalBlockMissing, ProvisionalBlocks } from "./provisional";
-import { LOCAL_REPOSITORY_ID } from "../features/repositories/directory";
+import { LOCAL_REPOSITORY_ID } from "../repositories/directory";
 import { randomUUID } from "@/lib/crypto";
 
 const COMMAND_TIMEOUT_MS = 10_000;

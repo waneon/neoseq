@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { applyWelcomePayload } from "../../src/features/sync/SyncAgent";
+import { applyWelcomePayload } from "../../src/sync/SyncAgent";
 
 function target() {
   return {

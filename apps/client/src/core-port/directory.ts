@@ -5,7 +5,7 @@
 import { withGraphLease } from "./lease";
 import { CoreWorker, type PreparedGraphArchive } from "../core-worker";
 import { CORE_PORT_VERSION, type GraphLocatorDto } from "../generated/core-port";
-import { LOCAL_REPOSITORY_ID, findRepository } from "../features/repositories/directory";
+import { LOCAL_REPOSITORY_ID, findRepository } from "../repositories/directory";
 import { randomUUID } from "@/lib/crypto";
 
 export type GraphRef = GraphLocatorDto;

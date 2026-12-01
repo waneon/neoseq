@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import { CorePortFailure } from "../../src/core-worker";
+import { CorePortFailure } from "../../src/core-port/port";
 import { findPage, stringValue } from "../../src/core-port/snapshot";
 import { decodePlan, QUERY_PLAN_VERSION } from "../../src/entities/query-plan";
 import { chooseFromMenu } from "./harness";

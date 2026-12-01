@@ -6,7 +6,7 @@ import {
   planInlineEdit,
   planPageReference,
   splitInlineContentProjection,
-} from "../../src/features/blocks/editor/inline-content";
+} from "../../src/content/inline-content";
 
 const reference: PageReferenceSpan = {
   start: 2,

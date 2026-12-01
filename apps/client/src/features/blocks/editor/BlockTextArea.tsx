@@ -23,9 +23,9 @@ import {
   type PairSelectionDirection,
   type TextEditPlan,
 } from "./auto-pair";
-import type { BlockContentSession } from "./content-session";
+import type { BlockContentSession } from "../../../content/content-session";
 import { transformProjectedSelection } from "./selection";
-import { projectContent } from "./content-buffer";
+import { projectContent } from "../../../content/content-buffer";
 
 export interface BlockTextEdit {
   autoCloser?: AutoCloserMarker;

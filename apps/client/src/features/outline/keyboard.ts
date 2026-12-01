@@ -17,7 +17,7 @@ import { BLOCK_SURFACE_POLICY } from "../blocks/editor/surface-policy";
 import {
   canonicalContentBoundary,
   splitInlineContentProjection,
-} from "../blocks/editor/inline-content";
+} from "../../content/inline-content";
 import {
   closeLine,
   indent,

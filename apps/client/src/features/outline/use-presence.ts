@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import type { GraphSession } from "../../core-port/session";
 import type { OutlineOwner } from "../../core-port/snapshot";
-import type { PeerPresence } from "../sync/SyncAgent";
+import type { PeerPresence } from "../../sync/SyncAgent";
 
 /** How long caret moves coalesce before one presence frame goes out. */
 const PRESENCE_PUBLISH_MS = 150;

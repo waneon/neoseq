@@ -9,7 +9,7 @@ import { useNotify } from "../notify/context";
 import { useSession, useSessionSelector } from "../shell/session-context";
 import { useI18n } from "../../i18n";
 import { graphPath } from "../graphs/routing";
-import { LOCAL_REPOSITORY_ID } from "../repositories/directory";
+import { LOCAL_REPOSITORY_ID } from "../../repositories/directory";
 
 export function TagChips({
   owner,

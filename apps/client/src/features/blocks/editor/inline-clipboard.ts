@@ -3,8 +3,8 @@
 
 import type { InlineContent } from "../../../core-port/commands";
 import type { PageReferenceSpan } from "../../../core-port/snapshot";
-import { bufferAtoms, inlineContent, type ContentBuffer } from "./content-buffer";
-import { canonicalContentBoundary } from "./inline-content";
+import { bufferAtoms, inlineContent, type ContentBuffer } from "../../../content/content-buffer";
+import { canonicalContentBoundary } from "../../../content/inline-content";
 
 const INLINE_CLIPBOARD_TYPE = "application/x-neoseq-inline+json";
 

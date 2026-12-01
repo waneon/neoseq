@@ -69,7 +69,7 @@ import { Button, buttonClass } from "@/ui/shadcn/button";
 import { Kbd } from "@/ui/kbd";
 import { graphPath } from "../graphs/routing";
 import { DocumentNameConflicts } from "./DocumentNameConflicts";
-import { findRepository, LOCAL_REPOSITORY_ID } from "../repositories/directory";
+import { findRepository, LOCAL_REPOSITORY_ID } from "../../repositories/directory";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/shadcn/tooltip";
 import {
   DropdownMenu,

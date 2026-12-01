@@ -1,5 +1,5 @@
-import type { BlockContentSplice, InlineContent } from "../../../core-port/commands";
-import type { PageReferenceSpan } from "../../../core-port/snapshot";
+import type { BlockContentSplice, InlineContent } from "../core-port/commands";
+import type { PageReferenceSpan } from "../core-port/snapshot";
 import { codePointIndex, diffSplice } from "./text-diff";
 
 export interface InlineEditPlan {

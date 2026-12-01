@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NotifyProvider, useNotify, type Notifier } from "../../src/features/notify/context";
 import { failureToast } from "../../src/features/notify/errors";
-import { CorePortFailure } from "../../src/core-worker";
+import { CorePortFailure } from "../../src/core-port/port";
 import { GRAPH_ID, mountAt } from "./harness";
 
 /** Mounts the provider and hands the notifier back for direct driving. */

@@ -1,7 +1,7 @@
 import { Link, useParams } from "react-router";
 import { documentTitle, sameHeaders } from "../../core-port/snapshot";
 import { useI18n } from "../../i18n";
-import { LOCAL_REPOSITORY_ID } from "../repositories/directory";
+import { LOCAL_REPOSITORY_ID } from "../../repositories/directory";
 import { graphPath } from "../graphs/routing";
 import { useSessionSelector } from "./session-context";
 

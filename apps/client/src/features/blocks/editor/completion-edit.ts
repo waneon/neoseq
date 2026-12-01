@@ -2,8 +2,8 @@ import type { Command } from "../../../core-port/commands";
 import type { PageDirectoryEntry } from "../../../core-port/snapshot";
 import { randomUUID } from "@/lib/crypto";
 import type { BlockCompletionRequest, BlockPageOption } from "./BlockCompletions";
-import { projectBuffer, spliceBuffer, type ContentBuffer } from "./content-buffer";
-import { planPageReference } from "./inline-content";
+import { projectBuffer, spliceBuffer, type ContentBuffer } from "../../../content/content-buffer";
+import { planPageReference } from "../../../content/inline-content";
 
 /** Choose identity once; retry submits these semantic pieces and commands unchanged. */
 export function preparePageCompletion(

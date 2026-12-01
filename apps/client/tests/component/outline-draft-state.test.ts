@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { projectBuffer, projectContent } from "../../src/features/blocks/editor/content-buffer";
+import { projectBuffer, projectContent } from "../../src/content/content-buffer";
 import {
   initialOutlineDraftState as initialInteraction,
   applyOutlineDraftAction,
@@ -7,7 +7,7 @@ import {
   type OutlineDraftState,
 } from "../../src/features/outline/draft-state";
 
-import { ContentSessions } from "../../src/features/blocks/editor/content-session";
+import { ContentSessions } from "../../src/content/content-session";
 const owner = { kind: "page", id: "page-1" } as const;
 let sessions: ContentSessions;
 let initialOutlineDraftState: OutlineDraftState;

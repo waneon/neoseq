@@ -8,7 +8,7 @@ import { useState, type ReactElement } from "react";
 import { PageView } from "../../src/features/page/PageView";
 import { Dialog } from "../../src/ui/components";
 import { findPage } from "../../src/core-port/snapshot";
-import { CorePortFailure } from "../../src/core-worker";
+import { CorePortFailure } from "../../src/core-port/port";
 import { resetAppSettingsCache, setEditorKeymap } from "../../src/entities/settings";
 import { openWasmSession } from "./wasm-test-port";
 import { Outliner } from "../../src/features/outline/Outliner";

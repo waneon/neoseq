@@ -11,8 +11,8 @@ import {
   RemoteApiError,
   revokeMembership,
   type RemoteGraphMembership,
-} from "./api";
-import { clearAuthSession, readAuthSession, signIn } from "./auth";
+} from "../../sync/api";
+import { clearAuthSession, readAuthSession, signIn } from "../../sync/auth";
 import type { AsyncRequestState } from "../../lib/async";
 
 export function RemoteMembersDialog({

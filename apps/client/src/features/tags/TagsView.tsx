@@ -42,7 +42,7 @@ import { ConfirmDialog, Dialog } from "../../ui/components";
 import { Button } from "@/ui/shadcn/button";
 import { useI18n } from "../../i18n";
 import { graphPath } from "../graphs/routing";
-import { LOCAL_REPOSITORY_ID } from "../repositories/directory";
+import { LOCAL_REPOSITORY_ID } from "../../repositories/directory";
 import { useNotify } from "../notify/context";
 import { useProgressiveItems } from "../../lib/progressive";
 import { propertyDisplayName } from "../properties/property-display";

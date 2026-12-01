@@ -20,7 +20,7 @@ import { markdownSanitizeSchema, markdownUrlTransform } from "./profile";
 import type { MarkdownActivationMethod } from "../blocks/editor/activation";
 import type { PageReferenceSpan } from "../../core-port/snapshot";
 import { graphPath } from "../graphs/routing";
-import { LOCAL_REPOSITORY_ID } from "../repositories/directory";
+import { LOCAL_REPOSITORY_ID } from "../../repositories/directory";
 import { isTouch } from "@/ui/input-modality";
 import { isTextEntry } from "@/ui/overlay-focus";
 

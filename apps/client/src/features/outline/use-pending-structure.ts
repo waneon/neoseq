@@ -6,7 +6,7 @@
 import { useCallback, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import type { GraphSession } from "../../core-port/session";
-import { CorePortFailure } from "../../core-worker";
+import { CorePortFailure } from "../../core-port/port";
 import type { Command, SplitPlacement } from "../../core-port/commands";
 import { findOutline, type BlockSnapshot, type OutlineOwner } from "../../core-port/snapshot";
 import { flattenOutline } from "../../entities/outline";
@@ -14,8 +14,8 @@ import { useI18n } from "../../i18n";
 import { useNotify } from "../notify/context";
 import { failureReason } from "../notify/errors";
 import type { BlockActivationMethod } from "../blocks/editor/activation";
-import { contentSessionsFor } from "../blocks/editor/content-session";
-import type { InlineContentProjection } from "../blocks/editor/inline-content";
+import { contentSessionsFor } from "../../content/content-session";
+import type { InlineContentProjection } from "../../content/inline-content";
 import {
   dependentCreations,
   type NewCreation,

@@ -22,8 +22,8 @@ import {
   type BlockPageOption,
   type BlockTagOption,
 } from "../blocks/editor/BlockCompletions";
-import { type BlockContentSession } from "../blocks/editor/content-session";
-import { projectBuffer, type ContentBuffer } from "../blocks/editor/content-buffer";
+import { type BlockContentSession } from "../../content/content-session";
+import { projectBuffer, type ContentBuffer } from "../../content/content-buffer";
 import { type SlashItem } from "../blocks/editor/slash-commands";
 import { type ResultColumn, type ResultViewRow } from "./cells";
 

@@ -18,7 +18,7 @@ import type { MessageFunction } from "../../i18n";
 import type { Anchor } from "@/ui/anchored";
 import type { Notifier } from "../notify/context";
 import type { HistoryRevealRequest } from "../history/context";
-import type { PeerPresence } from "../sync/SyncAgent";
+import type { PeerPresence } from "../../sync/SyncAgent";
 import type { AutoCloserMarker } from "../blocks/editor/auto-pair";
 import type { BlockActivationEntrance, BlockActivationMethod } from "../blocks/editor/activation";
 import type {
@@ -26,7 +26,7 @@ import type {
   BlockPageOption,
   BlockTagOption,
 } from "../blocks/editor/BlockCompletions";
-import type { InlineContentProjection } from "../blocks/editor/inline-content";
+import type { InlineContentProjection } from "../../content/inline-content";
 import type { SlashItem } from "../blocks/editor/slash-commands";
 import type { VimVisualLineCommand, VimWordMotionCommand } from "../blocks/editor/vim/engine";
 import type { VimSession } from "../blocks/editor/vim/session";

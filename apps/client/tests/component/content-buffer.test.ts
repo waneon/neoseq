@@ -9,7 +9,7 @@ import {
   rebaseBuffer,
   settleBuffer,
   spliceBuffer,
-} from "../../src/features/blocks/editor/content-buffer";
+} from "../../src/content/content-buffer";
 
 const directory = [{ id: "page", title: "Roadmap", journal_date: null, deleted: false }];
 

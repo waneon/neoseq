@@ -2,7 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { findBlock, findOutline, type OutlineOwner } from "../../src/core-port/snapshot";
-import { contentSessionsFor } from "../../src/features/blocks/editor/content-session";
+import { contentSessionsFor } from "../../src/content/content-session";
 import { MemoryGraphStore, openWasmSession } from "./wasm-test-port";
 
 const owner: OutlineOwner = { kind: "page", id: "home" };

@@ -9,7 +9,7 @@ import {
   rebaseBuffer,
   rebaseOnto,
   spliceBuffer,
-} from "../../src/features/blocks/editor/content-buffer";
+} from "../../src/content/content-buffer";
 
 const text = (value: string) => [{ type: "markdown" as const, value }];
 const atoms = (value: string) => contentAtoms(text(value));

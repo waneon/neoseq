@@ -1,7 +1,7 @@
 import { act } from "@testing-library/react";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
-import { contentSessionsFor } from "../../src/features/blocks/editor/content-session";
+import { contentSessionsFor } from "../../src/content/content-session";
 import { useQueryResultEditor } from "../../src/features/query/edit";
 import { useSession } from "../../src/features/shell/session-context";
 import { useI18n } from "../../src/i18n";

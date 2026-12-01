@@ -7,8 +7,8 @@ import { useCallback, useEffect, useRef, type RefObject } from "react";
 import type { GraphSession } from "../../core-port/session";
 import type { OutlineOwner } from "../../core-port/snapshot";
 import { useLatest } from "../../lib/react";
-import { bufferCommand } from "../blocks/editor/content-buffer";
-import { contentSessionsFor } from "../blocks/editor/content-session";
+import { bufferCommand } from "../../content/content-buffer";
+import { contentSessionsFor } from "../../content/content-session";
 import type { OutlineDraftState } from "./draft-state";
 
 const FLUSH_DEBOUNCE_MS = 400;

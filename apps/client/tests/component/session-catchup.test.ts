@@ -1,12 +1,12 @@
 import { expect, it } from "vitest";
 import { envelope } from "../../src/core-port/commands";
 import { findPage } from "../../src/core-port/snapshot";
-import { contentSessionsFor } from "../../src/features/blocks/editor/content-session";
-import { projectBuffer } from "../../src/features/blocks/editor/content-buffer";
+import { contentSessionsFor } from "../../src/content/content-session";
+import { projectBuffer } from "../../src/content/content-buffer";
 import { transformProjectedSelection } from "../../src/features/blocks/editor/selection";
 import { WasmGraphCore } from "../../src/wasm/neoseq_core.js";
 import { openWasmSession } from "./wasm-test-port";
-import { CorePortFailure } from "../../src/core-worker";
+import { CorePortFailure } from "../../src/core-port/port";
 import type { GraphSession } from "../../src/core-port/session";
 
 const owner = { kind: "page", id: "home" } as const;

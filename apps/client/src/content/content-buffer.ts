@@ -1,11 +1,11 @@
-import type { BlockContentSplice, Command, InlineContent } from "../../../core-port/commands";
+import type { BlockContentSplice, Command, InlineContent } from "../core-port/commands";
 import type {
   ContentRangeChange,
   OutlineOwner,
   PageDirectoryEntry,
   PageReferenceSpan,
-} from "../../../core-port/snapshot";
-import { projectInlineContent } from "../../../core-port/snapshot";
+} from "../core-port/snapshot";
+import { projectInlineContent } from "../core-port/snapshot";
 import { planInlineEdit, type InlineContentProjection } from "./inline-content";
 
 /** One Unicode scalar or one semantic reference. Display titles are never stored here. */

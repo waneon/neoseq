@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { useState } from "react";
-import { CorePortFailure } from "../../src/core-worker";
+import { CorePortFailure } from "../../src/core-port/port";
 import { queryDocument, type PropertyDocument } from "../../src/core-port/snapshot";
 import { DERIVED_SOURCE_PROVENANCE } from "../../src/entities/query-compile";
 import { decodePlan, tagPlan, QUERY_PLAN_VERSION } from "../../src/entities/query-plan";

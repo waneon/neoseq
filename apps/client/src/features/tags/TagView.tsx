@@ -11,7 +11,7 @@ import { tagPlan } from "../../entities/query-plan";
 import { tagGroup } from "../../entities/tag-identity";
 import { useI18n } from "../../i18n";
 import { graphPath } from "../graphs/routing";
-import { LOCAL_REPOSITORY_ID } from "../repositories/directory";
+import { LOCAL_REPOSITORY_ID } from "../../repositories/directory";
 import { ConfirmDialog, Dialog } from "../../ui/components";
 import { Button } from "@/ui/shadcn/button";
 import { elementAnchor } from "@/ui/anchored";

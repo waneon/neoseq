@@ -419,16 +419,20 @@ features/commands/  registry, bindings, arbitration, palette, shortcut sheet
 features/history/   semantic undo/redo routing and reveal coordination
 features/markdown/  safe block and compact Markdown reading projections
 features/notify/    transient failure reporting
-features/sync/      remote API, credentials, transport, membership, presence
+features/sync/      remote membership UI
 entities/           view models and browser-local settings
-core-port/          session, command builders, DTO mapping, graph lease/directory
+content/            graph-scoped block edit targets and the content buffer they edit
+sync/               remote API, credentials, transport, presence
+repositories/       browser repository directory
+core-port/          session, provisional ids, command builders, DTO mapping, graph lease/directory
 generated/          generated CorePort types
 i18n/               typed catalogs, locale runtime, Intl formatters
 lib/                framework-agnostic helpers
 ui/                 design tokens, one anchored-panel placement, shared primitives
 ```
 
-Features depend inward on entities, CorePort, i18n, lib, and UI. Cross-feature
+Features depend inward on entities, content, CorePort, sync, repositories, i18n,
+lib, and UI; none of those depends on a feature. Cross-feature
 actions are domain commands, app navigation, or narrow context interfaces—not a
 shared mutable graph store.
 

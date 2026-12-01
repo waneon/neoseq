@@ -9,14 +9,14 @@
 // them by identity.
 
 import { useSyncExternalStore } from "react";
-import type { Command, InlineContent } from "../../../core-port/commands";
-import type { CommandResult } from "../../../generated/core-port";
-import type { GraphSession, Publication } from "../../../core-port/session";
-import type { UnsavedEdit } from "../../../core-port/unsaved";
-import { isProvisional } from "../../../core-port/provisional";
-import { CorePortFailure } from "../../../core-worker";
-import { ActivityHold } from "../../../lib/activity";
-import { outlineIndex } from "../../../core-port/outline-index";
+import type { Command, InlineContent } from "../core-port/commands";
+import type { CommandResult } from "../generated/core-port";
+import type { GraphSession, Publication } from "../core-port/session";
+import type { UnsavedEdit } from "../core-port/unsaved";
+import { isProvisional } from "../core-port/provisional";
+import { CorePortFailure } from "../core-port/port";
+import { ActivityHold } from "../lib/activity";
+import { outlineIndex } from "../core-port/outline-index";
 import {
   findBlock,
   findOutline,
@@ -27,7 +27,7 @@ import {
   type BlockContentUpdate,
   type OutlineOwner,
   type PageDirectoryEntry,
-} from "../../../core-port/snapshot";
+} from "../core-port/snapshot";
 import {
   editBuffer,
   projectBuffer,

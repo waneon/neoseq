@@ -3,7 +3,7 @@ import { CORE_PORT_VERSION } from "./generated/core-port";
 import type { CommandEnvelope, OpenGraphRequest, ExecuteResponse } from "./generated/core-port";
 import { SCHEMA_VERSION } from "./generated/graph-schema";
 import golden from "../../../fixtures/core-port/current.json";
-import { CorePortFailure } from "./core-worker";
+import { CorePortFailure } from "./core-port/port";
 import { TestCoreWorker } from "./test-core-worker";
 import { randomUUID, sha256Hex } from "@/lib/crypto";
 

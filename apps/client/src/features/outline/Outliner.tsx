@@ -96,10 +96,10 @@ import {
   bufferIsClean,
   bufferSplices,
   projectBuffer,
-} from "../blocks/editor/content-buffer";
-import { contentSessionsFor, type BlockContentSession } from "../blocks/editor/content-session";
+} from "../../content/content-buffer";
+import { contentSessionsFor, type BlockContentSession } from "../../content/content-session";
 import { inlineSelection, writeInlineClipboard } from "../blocks/editor/inline-clipboard";
-import { joinInlineContentProjections, planInlineEdit } from "../blocks/editor/inline-content";
+import { joinInlineContentProjections, planInlineEdit } from "../../content/inline-content";
 import { buildSlashItems, filterSlashItems, type SlashItem } from "../blocks/editor/slash-commands";
 import { textOffset } from "../blocks/editor/selection";
 import { BLOCK_SURFACE_POLICY } from "../blocks/editor/surface-policy";

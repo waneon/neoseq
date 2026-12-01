@@ -4,7 +4,7 @@ import {
   downloadRemoteCheckpoint,
   listRemoteGraphs,
   RemoteApiError,
-} from "../../src/features/sync/api";
+} from "../../src/sync/api";
 
 const auth = {
   principal: "account-1",

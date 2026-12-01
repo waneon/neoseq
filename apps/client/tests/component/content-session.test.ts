@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from "vitest";
 import type { GraphSession } from "../../src/core-port/session";
 import { findPage } from "../../src/core-port/snapshot";
-import { projectBuffer, spliceBuffer } from "../../src/features/blocks/editor/content-buffer";
-import { contentSessionsFor } from "../../src/features/blocks/editor/content-session";
+import { projectBuffer, spliceBuffer } from "../../src/content/content-buffer";
+import { contentSessionsFor } from "../../src/content/content-session";
 import { openWasmSession } from "./wasm-test-port";
 
 const owner = { kind: "page", id: "home" } as const;

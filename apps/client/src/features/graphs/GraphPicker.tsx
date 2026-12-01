@@ -33,15 +33,21 @@ import {
   LOCAL_REPOSITORY_ID,
   type RemoteRepository,
   type Repository,
-} from "../repositories/directory";
+} from "../../repositories/directory";
 import {
   createRemoteGraph,
   createSeededRemoteGraph,
   deleteRemoteGraph,
   listRemoteGraphs,
   RemoteApiError,
-} from "../sync/api";
-import { clearAuthSession, readAuthSession, signIn, signOut, writeAuthSession } from "../sync/auth";
+} from "../../sync/api";
+import {
+  clearAuthSession,
+  readAuthSession,
+  signIn,
+  signOut,
+  writeAuthSession,
+} from "../../sync/auth";
 import { Callout, ConfirmDialog, Dialog } from "../../ui/components";
 import { Wordmark } from "../../ui/brand";
 import { useNotify } from "../notify/context";

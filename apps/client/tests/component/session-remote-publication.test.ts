@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GraphSession, type SessionPort } from "../../src/core-port/session";
 import { findPage } from "../../src/core-port/snapshot";
-import { SyncAgent } from "../../src/features/sync/SyncAgent";
-import type { SyncState } from "../../src/core-worker";
+import { SyncAgent } from "../../src/sync/SyncAgent";
+import type { SyncState } from "../../src/core-port/port";
 import { WasmTestPort } from "./wasm-test-port";
 
 const OWNER = { kind: "page", id: "home" } as const;

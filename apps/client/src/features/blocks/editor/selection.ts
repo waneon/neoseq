@@ -1,7 +1,10 @@
-import { canonicalContentBoundary, type InlineContentProjection } from "./inline-content";
-import { mapContentPosition, projectContent } from "./content-buffer";
-import type { ContentProjectionChange } from "./content-session";
-import { codePointIndex } from "./text-diff";
+import {
+  canonicalContentBoundary,
+  type InlineContentProjection,
+} from "../../../content/inline-content";
+import { mapContentPosition, projectContent } from "../../../content/content-buffer";
+import type { ContentProjectionChange } from "../../../content/content-session";
+import { codePointIndex } from "../../../content/text-diff";
 
 export interface TextSelection {
   anchor: number;

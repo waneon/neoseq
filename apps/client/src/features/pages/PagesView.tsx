@@ -8,7 +8,7 @@ import { useI18n } from "../../i18n";
 import { Button } from "@/ui/shadcn/button";
 import { SearchField } from "../../ui/SearchField";
 import { graphPath } from "../graphs/routing";
-import { LOCAL_REPOSITORY_ID } from "../repositories/directory";
+import { LOCAL_REPOSITORY_ID } from "../../repositories/directory";
 import { useCommands } from "../commands/context";
 import { useQueryAnswer } from "../query/execution";
 import { DocumentChrome } from "../shell/document-chrome";

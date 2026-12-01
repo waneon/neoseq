@@ -4,7 +4,7 @@
 // a sentence that names the verb that failed, and a localized reason underneath
 // it — never a raw code, diagnostic wording, or bare "Error".
 
-import { CorePortFailure } from "../../core-worker";
+import { CorePortFailure } from "../../core-port/port";
 import type { CorePortError, CorePortErrorCode } from "../../generated/core-port";
 import { createLocaleRuntime, type MessageFunction, type MessageKey } from "../../i18n";
 import type { ToastInput } from "./store";

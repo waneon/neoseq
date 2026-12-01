@@ -10,8 +10,8 @@ import { useCallback } from "react";
 import type { GraphSession } from "../../core-port/session";
 import type { OutlineOwner, PageDirectoryEntry, PageReferenceSpan } from "../../core-port/snapshot";
 import { useImmediateState } from "../../lib/react";
-import { ContentSessions, useContentSessions } from "../blocks/editor/content-session";
-import type { InlineContentProjection } from "../blocks/editor/inline-content";
+import { ContentSessions, useContentSessions } from "../../content/content-session";
+import type { InlineContentProjection } from "../../content/inline-content";
 import type { InlineContent } from "../../core-port/commands";
 import type { OutlineRow } from "../../entities/outline";
 import {
@@ -20,7 +20,7 @@ import {
   createContentBuffer,
   settleBuffer,
   type ContentBuffer,
-} from "../blocks/editor/content-buffer";
+} from "../../content/content-buffer";
 
 interface PendingCreationBase {
   /** The provisional id the session reserved for the new block. */

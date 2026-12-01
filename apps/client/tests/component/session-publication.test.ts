@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { CorePortFailure } from "../../src/core-worker";
+import { CorePortFailure } from "../../src/core-port/port";
 import { envelope } from "../../src/core-port/commands";
 import { GraphSession } from "../../src/core-port/session";
 import { findBlock, findPage } from "../../src/core-port/snapshot";

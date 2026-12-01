@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { openWasmSession } from "./wasm-test-port";
-import { contentSessionsFor } from "../../src/features/blocks/editor/content-session";
-import { projectBuffer } from "../../src/features/blocks/editor/content-buffer";
+import { contentSessionsFor } from "../../src/content/content-session";
+import { projectBuffer } from "../../src/content/content-buffer";
 import { findTag, outlineOwnerKey } from "../../src/core-port/snapshot";
 import { WasmGraphCore } from "../../src/wasm/neoseq_core.js";
 import { envelope } from "../../src/core-port/commands";

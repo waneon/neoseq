@@ -12,7 +12,7 @@
 // obligation to release.
 
 import type { GraphLocatorDto } from "../generated/core-port";
-import { CorePortFailure } from "../core-worker";
+import { CorePortFailure } from "../core-port/port";
 import { randomUUID } from "@/lib/crypto";
 
 export type LeaseMode = "exclusive" | "readonly";

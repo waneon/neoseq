@@ -4,7 +4,6 @@ import type {
   CloseGraphResponse,
   CorePort,
   CorePortError,
-  CommandResult,
   ExecuteRequest,
   ExecuteResponse,
   GraphLocatorDto,
@@ -22,34 +21,18 @@ import type {
 } from "./generated/core-port";
 import type { MetadataRecord } from "./persistence";
 import { randomUUID } from "@/lib/crypto";
+import {
+  CorePortFailure,
+  type OutboxFrame,
+  type RemoteReceipt,
+  type SavedReceipt,
+  type SyncState,
+} from "./core-port/port";
 
 export type GraphMetadata = Pick<
   MetadataRecord,
   "graph_id" | "locator" | "schema_version" | "created_at" | "updated_at"
 >;
-
-export interface SavedReceipt {
-  status: "saved_locally";
-  local_sequence: number;
-  checksum: string;
-}
-
-export interface RemoteReceipt extends SavedReceipt {
-  changes: import("./core-port/snapshot").GraphChanges;
-}
-
-export interface SyncState {
-  version_vector: number[];
-  pending: number;
-  replica_id: number;
-  history_epoch: number;
-  has_server_base: boolean;
-}
-
-export interface OutboxFrame {
-  message_id: string;
-  frame: ArrayBuffer;
-}
 
 export interface OutboxMessage {
   message_id: string;
@@ -105,15 +88,6 @@ interface WorkerResponse {
   ok: boolean;
   value?: unknown;
   error?: CorePortError;
-}
-
-export class CorePortFailure extends Error {
-  constructor(
-    public readonly detail: CorePortError,
-    public readonly applied?: CommandResult,
-  ) {
-    super(detail.message);
-  }
 }
 
 export class CoreWorker implements CorePort {

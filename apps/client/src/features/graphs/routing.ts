@@ -1,4 +1,4 @@
-import { LOCAL_REPOSITORY_ID } from "../repositories/directory";
+import { LOCAL_REPOSITORY_ID } from "../../repositories/directory";
 
 export function graphPath(repositoryId: string, graphId: string, suffix = ""): string {
   const encodedGraph = encodeURIComponent(graphId);

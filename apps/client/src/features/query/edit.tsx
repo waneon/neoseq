@@ -38,14 +38,14 @@ import {
   type BlockTagOption,
 } from "../blocks/editor/BlockCompletions";
 import { preparePageCompletion } from "../blocks/editor/completion-edit";
-import { contentSessionsFor, useContentBuffer } from "../blocks/editor/content-session";
+import { contentSessionsFor, useContentBuffer } from "../../content/content-session";
 import {
   bufferCommand,
   bufferIsClean,
   editBuffer,
   projectBuffer,
   type ContentBuffer,
-} from "../blocks/editor/content-buffer";
+} from "../../content/content-buffer";
 import { type SlashItem } from "../blocks/editor/slash-commands";
 import { fencedSource } from "../code/fence";
 import { type ResultColumn, type ResultViewRow } from "./cells";

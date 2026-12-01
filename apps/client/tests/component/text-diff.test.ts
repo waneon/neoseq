@@ -1,7 +1,7 @@
 // Within a repeated run, typed text is attributed to where the caret put it.
 
 import { expect, it } from "vitest";
-import { diffSplice } from "../../src/features/blocks/editor/text-diff";
+import { diffSplice } from "../../src/content/text-diff";
 
 it("places an insertion or deletion at the caret inside a repeated run", () => {
   expect(diffSplice("one three", "one two three", 8)).toEqual({

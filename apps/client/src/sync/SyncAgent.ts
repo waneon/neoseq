@@ -1,9 +1,9 @@
-import type { Message as SyncMessage, Welcome, Presence } from "../../generated/domain";
-import { CorePortFailure, type OutboxFrame, type SyncState } from "../../core-worker";
-import type { RemoteGraphConnection } from "../../core-port/directory";
-import type { OutlineOwner } from "../../core-port/snapshot";
-import { SCHEMA_VERSION } from "../../generated/graph-schema";
-import { PROTOCOL_VERSION, SUBPROTOCOL } from "../../generated/sync-protocol";
+import type { Message as SyncMessage, Welcome, Presence } from "../generated/domain";
+import { CorePortFailure, type OutboxFrame, type SyncState } from "../core-port/port";
+import type { RemoteGraphConnection } from "../core-port/directory";
+import type { OutlineOwner } from "../core-port/snapshot";
+import { SCHEMA_VERSION } from "../generated/graph-schema";
+import { PROTOCOL_VERSION, SUBPROTOCOL } from "../generated/sync-protocol";
 import { readAuthSession, validateAuthSession } from "./auth";
 import { downloadRemoteCheckpoint, listRemoteGraphs, type RemoteCheckpoint } from "./api";
 import { randomUUID } from "@/lib/crypto";

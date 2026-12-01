@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { SyncAgent, type SyncAgentPort } from "../../src/features/sync/SyncAgent";
-import { writeAuthSession } from "../../src/features/sync/auth";
-import { CorePortFailure } from "../../src/core-worker";
+import { SyncAgent, type SyncAgentPort } from "../../src/sync/SyncAgent";
+import { writeAuthSession } from "../../src/sync/auth";
+import { CorePortFailure } from "../../src/core-port/port";
 import type { Message } from "../../src/generated/domain";
 
 const wire = (message: Message) => new TextEncoder().encode(JSON.stringify(message)).buffer;

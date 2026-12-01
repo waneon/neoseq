@@ -32,7 +32,7 @@ import type {
   SubscribeResponse,
 } from "../../src/generated/core-port";
 import { CORE_PORT_VERSION } from "../../src/generated/core-port";
-import { CorePortFailure, type SavedReceipt, type RemoteReceipt } from "../../src/core-worker";
+import { CorePortFailure, type SavedReceipt, type RemoteReceipt } from "../../src/core-port/port";
 import { normalizeWasmFailure } from "../../src/core-port/wasm-failure";
 import type { Command } from "../../src/core-port/commands";
 import type { SessionPort } from "../../src/core-port/session";

@@ -5,9 +5,9 @@ import {
   subscribeGraphDirectory,
   type GraphSummary,
 } from "../../core-port/directory";
-import type { Repository } from "../repositories/directory";
-import { listRemoteGraphs, RemoteApiError } from "../sync/api";
-import { clearAuthSession, readAuthSession } from "../sync/auth";
+import type { Repository } from "../../repositories/directory";
+import { listRemoteGraphs, RemoteApiError } from "../../sync/api";
+import { clearAuthSession, readAuthSession } from "../../sync/auth";
 
 export type RepositoryCatalogStatus = "idle" | "loading" | "auth" | "ready" | "failed";
 

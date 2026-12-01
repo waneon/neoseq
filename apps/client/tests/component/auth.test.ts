@@ -7,7 +7,7 @@ import {
   validateAuthSession,
   writeAuthSession,
   type AuthSession,
-} from "../../src/features/sync/auth";
+} from "../../src/sync/auth";
 
 const REPOSITORY = "repository-auth-test";
 const KEY = `neoseq.remote-auth.v1:${REPOSITORY}`;

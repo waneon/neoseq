@@ -36,7 +36,7 @@ import { useSession, useSessionSelector } from "../shell/session-context";
 import { configuredTimezone } from "../../entities/journal";
 import { useI18n } from "../../i18n";
 import { graphPath } from "../graphs/routing";
-import { LOCAL_REPOSITORY_ID } from "../repositories/directory";
+import { LOCAL_REPOSITORY_ID } from "../../repositories/directory";
 import { writeClipboardText } from "@/lib/clipboard";
 import { LinkedReferences } from "../references/LinkedReferences";
 import { DocumentChrome } from "../shell/document-chrome";

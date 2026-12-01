@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { LiveState, RemoteSyncState } from "../sync/SyncAgent";
+import type { LiveState, RemoteSyncState } from "../../sync/SyncAgent";
 import { useI18n } from "../../i18n";
 
 const PENDING_DELAY_MS = 600;

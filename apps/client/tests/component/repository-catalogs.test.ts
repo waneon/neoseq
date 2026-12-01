@@ -4,9 +4,9 @@ import {
   repositoryCatalog,
   useRepositoryCatalogs,
 } from "../../src/features/graphs/useRepositoryCatalogs";
-import type { Repository } from "../../src/features/repositories/directory";
+import type { Repository } from "../../src/repositories/directory";
 import type { GraphSummary } from "../../src/core-port/directory";
-import type { RemoteGraphListing } from "../../src/features/sync/api";
+import type { RemoteGraphListing } from "../../src/sync/api";
 
 const mocks = vi.hoisted(() => ({
   listGraphs: vi.fn(),
@@ -19,11 +19,11 @@ vi.mock("../../src/core-port/directory", () => ({
   registerRemoteCatalog: mocks.registerRemoteCatalog,
   subscribeGraphDirectory: () => () => {},
 }));
-vi.mock("../../src/features/sync/api", async (original) => ({
-  ...(await original<typeof import("../../src/features/sync/api")>()),
+vi.mock("../../src/sync/api", async (original) => ({
+  ...(await original<typeof import("../../src/sync/api")>()),
   listRemoteGraphs: mocks.listRemoteGraphs,
 }));
-vi.mock("../../src/features/sync/auth", () => ({
+vi.mock("../../src/sync/auth", () => ({
   readAuthSession: mocks.readAuthSession,
   clearAuthSession: vi.fn(),
 }));

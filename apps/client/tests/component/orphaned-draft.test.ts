@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { envelope } from "../../src/core-port/commands";
 import type { GraphSession } from "../../src/core-port/session";
 import { findPage } from "../../src/core-port/snapshot";
-import { contentSessionsFor } from "../../src/features/blocks/editor/content-session";
+import { contentSessionsFor } from "../../src/content/content-session";
 import { WasmGraphCore } from "../../src/wasm/neoseq_core.js";
 import { openWasmSession } from "./wasm-test-port";
 
