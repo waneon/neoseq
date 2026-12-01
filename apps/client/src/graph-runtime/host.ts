@@ -1,5 +1,7 @@
 // The open graphs of one adapter (one Worker, or one component-test port) and
-// the operations that need no open graph.
+// the operations that need no open graph. Every request for one graph runs
+// through that graph's mailbox, so the host orders them whatever the caller:
+// a session's queue and its sync agent cannot interleave inside the runtime.
 
 import type {
   CloseGraphResponse,
@@ -17,6 +19,7 @@ import {
   type ArchiveSource,
 } from "./archive";
 import { failure } from "./errors";
+import { Mailbox } from "./mailbox";
 import { graphStorageKey, type GraphRepository } from "./repository";
 import { GraphRuntime } from "./runtime";
 
@@ -28,11 +31,13 @@ export interface RuntimeEnvironment {
 
 export class GraphRuntimeHost {
   private readonly runtimes = new Map<string, GraphRuntime>();
+  /** Kept after close, so a reopen still queues behind earlier requests. */
+  private readonly mailboxes = new Map<string, Mailbox>();
 
   constructor(private readonly environment: RuntimeEnvironment) {}
 
   async open(request: OpenGraphRequest): Promise<OpenGraphResponse> {
-    const handle = `local:${graphStorageKey(request.locator)}`;
+    const handle = handleFor(request.locator);
     return this.schedule(handle, async () => {
       if (this.runtimes.has(handle)) {
         throw failure("graph_already_open", "graph is already open", false);
@@ -76,14 +81,14 @@ export class GraphRuntimeHost {
     return this.environment.repository().allMetadata();
   }
 
-  async deleteGraph(locator: GraphLocatorDto): Promise<void> {
-    const storageKey = graphStorageKey(locator);
-    for (const runtime of this.runtimes.values()) {
-      if (runtime.storageKey === storageKey) {
+  deleteGraph(locator: GraphLocatorDto): Promise<void> {
+    const handle = handleFor(locator);
+    return this.schedule(handle, async () => {
+      if (this.runtimes.has(handle)) {
         throw failure("invalid_request", "close the graph before deleting it", false);
       }
-    }
-    await this.environment.repository().deleteLocal(storageKey);
+      await this.environment.repository().deleteLocal(graphStorageKey(locator));
+    });
   }
 
   prepareArchive(source: ArchiveSource): Promise<PreparedGraphArchive> {
@@ -110,7 +115,16 @@ export class GraphRuntimeHost {
     return runtime;
   }
 
-  private schedule<T>(_handle: string, job: () => T | Promise<T>): Promise<T> {
-    return Promise.resolve().then(job);
+  private schedule<T>(handle: string, job: () => T | Promise<T>): Promise<T> {
+    let mailbox = this.mailboxes.get(handle);
+    if (!mailbox) {
+      mailbox = new Mailbox();
+      this.mailboxes.set(handle, mailbox);
+    }
+    return mailbox.run(job);
   }
+}
+
+function handleFor(locator: GraphLocatorDto): string {
+  return `local:${graphStorageKey(locator)}`;
 }
