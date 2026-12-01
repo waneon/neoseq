@@ -7,7 +7,7 @@ import { useI18n } from "../../i18n";
 import { randomUUID } from "@/lib/crypto";
 import { useSession, useSessionSelector } from "../shell/session-context";
 import { newTagCommands } from "./tag-directory";
-import { TagGroupField } from "./TagIdentity";
+import { TagGroupField } from "./TagGroupField";
 
 /**
  * The one place a tag is created. A page that already carries the name becomes

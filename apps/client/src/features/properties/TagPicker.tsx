@@ -11,7 +11,7 @@ import { Button } from "@/ui/shadcn/button";
 import { useI18n } from "../../i18n";
 import { useNotify } from "../notify/context";
 import { useSession, useSessionSelector } from "../shell/session-context";
-import { TagMark } from "../tags/TagIdentity";
+import { TagMark } from "../tags/TagMark";
 import { TagChips } from "./TagChips";
 
 export function TagPicker({

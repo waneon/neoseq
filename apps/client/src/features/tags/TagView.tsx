@@ -32,7 +32,8 @@ import { PropertyPicker } from "../properties/PropertyPicker";
 import { QueryPanel } from "../query/QueryPanel";
 import { useSession, useSessionSelector } from "../shell/session-context";
 import { TagDefaults } from "./TagDefaults";
-import { TagIdentityPicker, TagMark } from "./TagIdentity";
+import { TagIdentityPicker } from "./TagIdentityPicker";
+import { TagMark } from "./TagMark";
 import { writeClipboardText } from "@/lib/clipboard";
 import { LinkedReferences } from "../references/LinkedReferences";
 

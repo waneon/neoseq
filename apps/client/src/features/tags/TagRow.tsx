@@ -32,7 +32,8 @@ import { useNotify } from "../notify/context";
 import { propertyDisplayName } from "../properties/property-display";
 import { PropertyPicker } from "../properties/PropertyPicker";
 import { useSession } from "../shell/session-context";
-import { TagIdentityPicker, TagMark } from "./TagIdentity";
+import { TagIdentityPicker } from "./TagIdentityPicker";
+import { TagMark } from "./TagMark";
 
 /** One tag in the directory: its mark, its name and defaults, its usage, and its verbs. */
 export function TagRow({

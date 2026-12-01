@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { GraphSession } from "../../core-port/session";
 import { type TagSnapshot } from "../../core-port/snapshot";
-import { TagMark } from "../tags/TagIdentity";
+import { TagMark } from "../tags/TagMark";
 import { Button } from "@/ui/shadcn/button";
 import { graphPath } from "../graphs/routing";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/ui/shadcn/tooltip";

@@ -12,7 +12,7 @@ import {
 } from "../../entities/favourites";
 import { nudgeBefore, seamBefore, type SeamSide } from "../../entities/ordering";
 import { acceptMove, beginMove, pointerSide, useReorderDrag } from "../../ui/drag-reorder";
-import { TagMark } from "../tags/TagIdentity";
+import { TagMark } from "../tags/TagMark";
 import { graphPath } from "../graphs/routing";
 import type { Notifier } from "../notify/context";
 import type { MessageFunction } from "../../i18n";
