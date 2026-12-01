@@ -305,7 +305,7 @@ fn model_page_restore_and_invalid_projection_quarantine() {
     .unwrap();
     corrupt_field
         .insert(
-            PROPERTY_SINGLE_KEY,
+            field::SINGLE,
             encode_value(&PropertyValue::Page(page())).unwrap(),
         )
         .unwrap();

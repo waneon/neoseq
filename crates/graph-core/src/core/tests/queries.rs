@@ -348,13 +348,17 @@ fn query_plan_derives_its_source_in_core_and_detaches_on_a_hand_edit() {
     let stored_document = core.require_query_document_for_owner(&owner).unwrap();
     let stored_definition =
         require_query_definition(&stored_document, &QueryViewId::new("all").unwrap()).unwrap();
-    assert!(stored_definition.get(QUERY_PLAN_STATE_KEY).is_some());
+    assert!(
+        stored_definition
+            .get(crate::schema::keys::query_doc::PLAN_STATE)
+            .is_some()
+    );
     assert!(stored_definition.get("plan_version").is_none());
     assert!(stored_definition.get("plan").is_none());
     assert_eq!(
         stored_definition
             .get("source")
-            .and_then(value_into_text)
+            .and_then(as_text)
             .unwrap()
             .to_string(),
         ""
@@ -553,7 +557,9 @@ fn projection_preserves_unknown_plans_and_quarantines_corrupt_envelopes() {
     let definition =
         require_query_definition(&document, &QueryViewId::new("all").unwrap()).unwrap();
     // Remove the canonical register to exercise the v2 two-key read adapter.
-    definition.delete(QUERY_PLAN_STATE_KEY).unwrap();
+    definition
+        .delete(crate::schema::keys::query_doc::PLAN_STATE)
+        .unwrap();
     definition
         .insert("plan_version", i64::from(domain::QUERY_PLAN_VERSION + 1))
         .unwrap();

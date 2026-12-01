@@ -10,6 +10,7 @@ mod entities;
 mod merge_law_tests;
 mod persistence;
 mod runtime;
+mod schema;
 mod server_graph;
 
 pub use core::{

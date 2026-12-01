@@ -3,16 +3,16 @@ use super::{
     CoreError, FragmentResolution, GraphCore, HistoryEntry, HistoryPlan, HistoryTarget,
     InsertableOutlineItem, MAX_BLOCK_TEXT_BYTES, MAX_DEFAULT_QUERIES, MAX_ENTITY_NAME_BYTES,
     MAX_PROPERTY_CHANGES, MAX_QUERY_SOURCE_BYTES, MAX_STRUCTURAL_TARGETS, MutationOutcome,
-    OutlineInsertion, PAGE_REFERENCE_CHAR, PAGE_REFERENCE_MARK, bag_contains_key, block_id,
-    clear_property_values, collect_tagged_blocks, decode_bag, default_queries_map,
+    OutlineInsertion, PAGE_REFERENCE_CHAR, PAGE_REFERENCE_MARK, as_map, as_tree, bag_contains_key,
+    block_id, clear_property_values, collect_tagged_blocks, decode_bag, default_queries_map,
     ensure_page_name_available, ensure_property_field, ensure_tag_name_available,
     initialize_created_node, key, node_has_tag, normalized_query_document, normalized_query_view,
     property_owner_from_query_owner, property_owner_target, remove_property_field,
     remove_repeated_value, replace_text, require_block_in, set_repeated, set_single, tree_id,
-    validate_default_query_title, validate_name, validate_text, value_into_map, value_into_tree,
-    write_query_document_snapshot,
+    validate_default_query_title, validate_name, validate_text, write_query_document_snapshot,
 };
 use crate::SemanticEvent;
+use crate::schema::keys::{builtin, node, query_doc, record, settings};
 use domain::{
     BlockId, Cardinality, Command, DefaultQueryId, EntityId, HistoryScope, InlineContent,
     LocalDate, OutlineFragment, OutlineFragmentItem, OutlineItem, OutlineOwner, PageId,
@@ -1313,7 +1313,7 @@ impl GraphCore {
                     tag_id: tag_id.clone(),
                     present: true,
                 }];
-                for field in decode_bag(&self.tag_bag(tag_id, "defaults")?).0 {
+                for field in decode_bag(&self.tag_bag(tag_id, record::DEFAULTS)?).0 {
                     if bag_contains_key(&entity_bag, &field.key) {
                         continue;
                     }
@@ -1646,8 +1646,8 @@ impl GraphCore {
 
                 let stored = self.require_query_document_for_owner(owner)?;
                 let raw_view_exists = stored
-                    .get("views")
-                    .and_then(value_into_map)
+                    .get(query_doc::VIEWS)
+                    .and_then(as_map)
                     .is_some_and(|views| views.get(view.id.as_str()).is_some());
                 let definition = if raw_view_exists {
                     None
@@ -1672,8 +1672,8 @@ impl GraphCore {
                 let visible = document.views.iter().any(|view| &view.id == view_id);
                 let stored = self.require_query_document_for_owner(owner)?;
                 let stored_view_exists = stored
-                    .get("views")
-                    .and_then(value_into_map)
+                    .get(query_doc::VIEWS)
+                    .and_then(as_map)
                     .is_some_and(|views| views.get(view_id.as_str()).is_some());
                 if !visible && !stored_view_exists {
                     return Err(PropertyError::InvalidDocument(
@@ -2115,14 +2115,24 @@ impl GraphCore {
             match operation {
                 PrimitiveOp::EnsureEntity { seed } => match seed {
                     EntitySeed::RegularPage { page_id, title } => {
-                        let created =
-                            self.ensure_page(page_id, "regular", Some(title), None, now)?;
+                        let created = self.ensure_page(
+                            page_id,
+                            builtin::PAGE_KIND_REGULAR,
+                            Some(title),
+                            None,
+                            now,
+                        )?;
                         outcome.changed |= created.is_some();
                         outcome.created_page = created;
                     }
                     EntitySeed::JournalPage { page_id, date } => {
-                        let created =
-                            self.ensure_page(page_id, "journal", None, Some(date.clone()), now)?;
+                        let created = self.ensure_page(
+                            page_id,
+                            builtin::PAGE_KIND_JOURNAL,
+                            None,
+                            Some(date.clone()),
+                            now,
+                        )?;
                         outcome.changed |= created.is_some();
                         outcome.created_page = created;
                     }
@@ -2136,21 +2146,21 @@ impl GraphCore {
                     let record = self.require_page(id)?;
                     if crate::entities::kind(&record) != *kind {
                         let root = crate::entities::root(&record);
-                        root.ensure_mergeable_map("tag_refs")?;
-                        record.ensure_mergeable_map("defaults")?;
-                        let properties = root.ensure_mergeable_map("properties")?;
-                        if !bag_contains_key(&properties, &key("builtin.page-kind")) {
+                        root.ensure_mergeable_map(node::TAG_REFS)?;
+                        record.ensure_mergeable_map(record::DEFAULTS)?;
+                        let properties = root.ensure_mergeable_map(node::PROPERTIES)?;
+                        if !bag_contains_key(&properties, &key(builtin::PAGE_KIND)) {
                             set_single(
                                 &properties,
-                                &key("builtin.page-kind"),
-                                &PropertyValue::String("regular".into()),
+                                &key(builtin::PAGE_KIND),
+                                &PropertyValue::String(builtin::PAGE_KIND_REGULAR.into()),
                             )?;
                         }
                         record.insert(
-                            "kind",
+                            record::KIND,
                             match kind {
-                                domain::EntityKind::Page => "page",
-                                domain::EntityKind::Tag => "tag",
+                                domain::EntityKind::Page => record::KIND_PAGE,
+                                domain::EntityKind::Tag => record::KIND_TAG,
                             },
                         )?;
                         outcome.changed = true;
@@ -2167,16 +2177,16 @@ impl GraphCore {
                 PrimitiveOp::AssignDeleted { target, deleted } => {
                     let properties = match target {
                         LifecycleEntity::Page(page_id) => self.page_properties(page_id)?,
-                        LifecycleEntity::Tag(tag_id) => self.tag_bag(tag_id, "properties")?,
+                        LifecycleEntity::Tag(tag_id) => self.tag_bag(tag_id, node::PROPERTIES)?,
                     };
                     if *deleted {
                         set_single(
                             &properties,
-                            &key("builtin.deleted-at"),
+                            &key(builtin::DELETED_AT),
                             &PropertyValue::String(now.to_owned()),
                         )?;
                     } else {
-                        remove_property_field(&properties, &key("builtin.deleted-at"))?;
+                        remove_property_field(&properties, &key(builtin::DELETED_AT))?;
                     }
                     outcome.changed = true;
                 }
@@ -2184,14 +2194,14 @@ impl GraphCore {
                     match target {
                         TagReferenceTarget::PageRoot(page_id) => {
                             self.page_root(page_id)?
-                                .ensure_mergeable_map("tag_refs")?
+                                .ensure_mergeable_map(node::TAG_REFS)?
                                 .delete(tag_id.as_str())?;
                         }
                         TagReferenceTarget::Block { owner, block_id } => {
                             let outline = self.outline(owner)?;
                             outline
                                 .get_meta(super::require_block_in(&outline, block_id)?)?
-                                .ensure_mergeable_map("tag_refs")?
+                                .ensure_mergeable_map(node::TAG_REFS)?
                                 .delete(tag_id.as_str())?;
                         }
                     }
@@ -2299,7 +2309,7 @@ impl GraphCore {
                     title,
                 } => {
                     self.require_default_query(default_query_id)?
-                        .insert("title", title.as_str())?;
+                        .insert(settings::ENTRY_TITLE, title.as_str())?;
                     outcome.changed = true;
                 }
                 PrimitiveOp::AssignDefaultQueryPositions { positions } => {
@@ -2307,13 +2317,13 @@ impl GraphCore {
                     for (default_query_id, position) in positions {
                         queries
                             .get(default_query_id.as_str())
-                            .and_then(value_into_map)
+                            .and_then(as_map)
                             .ok_or_else(|| {
                                 CoreError::InvalidHierarchy(format!(
                                     "default query does not exist: {default_query_id}"
                                 ))
                             })?
-                            .insert("position", i64::from(*position))?;
+                            .insert(settings::ENTRY_POSITION, i64::from(*position))?;
                     }
                     outcome.changed = true;
                 }
@@ -2322,7 +2332,7 @@ impl GraphCore {
                     deleted,
                 } => {
                     self.require_default_query(default_query_id)?
-                        .insert("deleted", *deleted)?;
+                        .insert(settings::ENTRY_DELETED, *deleted)?;
                     outcome.changed = true;
                 }
                 PrimitiveOp::InitializeQueryDocument { owner } => {
@@ -2332,7 +2342,10 @@ impl GraphCore {
                 PrimitiveOp::ReplaceQuerySource { target, source } => {
                     let document = self.require_query_document_for_owner(&target.owner)?;
                     let definition = super::require_query_definition(&document, &target.view_id)?;
-                    replace_text(&definition.ensure_mergeable_text("source")?, source)?;
+                    replace_text(
+                        &definition.ensure_mergeable_text(query_doc::SOURCE)?,
+                        source,
+                    )?;
                     outcome.changed = true;
                 }
                 PrimitiveOp::SpliceQuerySource { target, insert } => {
@@ -2340,7 +2353,7 @@ impl GraphCore {
                         self.require_query_document_for_owner(&target.definition.owner)?;
                     let definition =
                         super::require_query_definition(&document, &target.definition.view_id)?;
-                    let source = definition.ensure_mergeable_text("source")?;
+                    let source = definition.ensure_mergeable_text(query_doc::SOURCE)?;
                     if target.delete > 0 {
                         source.delete(target.index, target.delete)?;
                     }
@@ -2367,21 +2380,21 @@ impl GraphCore {
                 } => {
                     let document = self.require_query_document_for_owner(owner)?;
                     document
-                        .ensure_mergeable_map("views")?
+                        .ensure_mergeable_map(query_doc::VIEWS)?
                         .get(view_id.as_str())
-                        .and_then(value_into_map)
+                        .and_then(as_map)
                         .ok_or_else(|| {
                             PropertyError::InvalidDocument("query view does not exist".to_owned())
                         })?
-                        .insert("deleted", true)?;
+                        .insert(query_doc::VIEW_DELETED, true)?;
                     if let Some(next_default) = next_default {
-                        document.insert("default_view_id", next_default.as_str())?;
+                        document.insert(query_doc::DEFAULT_VIEW_ID, next_default.as_str())?;
                     }
                     outcome.changed = true;
                 }
                 PrimitiveOp::AssignQueryDefaultView { owner, view_id } => {
                     self.require_query_document_for_owner(owner)?
-                        .insert("default_view_id", view_id.as_str())?;
+                        .insert(query_doc::DEFAULT_VIEW_ID, view_id.as_str())?;
                     outcome.changed = true;
                 }
             }
@@ -2415,10 +2428,13 @@ impl GraphCore {
     fn apply_default_query_seed(&self, seed: &DefaultQuerySeed) -> Result<(), CoreError> {
         let entry =
             default_queries_map(&self.doc)?.ensure_mergeable_map(seed.default_query_id.as_str())?;
-        entry.insert("title", seed.title.as_str())?;
-        entry.insert("position", i64::from(seed.position))?;
-        entry.insert("deleted", false)?;
-        self.write_prepared_query_document(&entry.ensure_mergeable_map("document")?, &seed.document)
+        entry.insert(settings::ENTRY_TITLE, seed.title.as_str())?;
+        entry.insert(settings::ENTRY_POSITION, i64::from(seed.position))?;
+        entry.insert(settings::ENTRY_DELETED, false)?;
+        self.write_prepared_query_document(
+            &entry.ensure_mergeable_map(settings::ENTRY_DOCUMENT)?,
+            &seed.document,
+        )
     }
 
     fn write_prepared_query_document(
@@ -2426,10 +2442,13 @@ impl GraphCore {
         document: &loro::LoroMap,
         snapshot: &PropertyDocument,
     ) -> Result<(), CoreError> {
-        document.insert("schema", snapshot.schema.as_str())?;
-        document.insert("version", i64::from(snapshot.version))?;
-        document.insert("default_view_id", snapshot.default_view_id.as_str())?;
-        let views = document.ensure_mergeable_map("views")?;
+        document.insert(query_doc::SCHEMA, snapshot.schema.as_str())?;
+        document.insert(query_doc::VERSION, i64::from(snapshot.version))?;
+        document.insert(
+            query_doc::DEFAULT_VIEW_ID,
+            snapshot.default_view_id.as_str(),
+        )?;
+        let views = document.ensure_mergeable_map(query_doc::VIEWS)?;
         for view_id in views.keys() {
             views.delete(&view_id)?;
         }
@@ -2452,24 +2471,33 @@ impl GraphCore {
     ) -> Result<(), CoreError> {
         let presentation = &write.presentation;
         let stored = document
-            .ensure_mergeable_map("views")?
+            .ensure_mergeable_map(query_doc::VIEWS)?
             .ensure_mergeable_map(presentation.id.as_str())?;
-        stored.insert("name", presentation.name.as_str())?;
+        stored.insert(query_doc::VIEW_NAME, presentation.name.as_str())?;
         stored.insert(
-            "kind",
+            query_doc::VIEW_KIND,
             match presentation.kind {
-                QueryViewKind::Table => "table",
-                QueryViewKind::List => "list",
+                QueryViewKind::Table => query_doc::VIEW_KIND_TABLE,
+                QueryViewKind::List => query_doc::VIEW_KIND_LIST,
             },
         )?;
-        stored.insert("position", i64::from(presentation.position))?;
-        stored.insert("columns", serde_json::to_string(&presentation.columns)?)?;
-        stored.insert("options", serde_json::to_string(&presentation.options)?)?;
+        stored.insert(query_doc::VIEW_POSITION, i64::from(presentation.position))?;
+        stored.insert(
+            query_doc::VIEW_COLUMNS,
+            serde_json::to_string(&presentation.columns)?,
+        )?;
+        stored.insert(
+            query_doc::VIEW_OPTIONS,
+            serde_json::to_string(&presentation.options)?,
+        )?;
         if let Some(definition) = &write.definition {
-            stored.insert("deleted", false)?;
-            let target = stored.ensure_mergeable_map("definition")?;
-            target.insert("language", definition.language.as_str())?;
-            replace_text(&target.ensure_mergeable_text("source")?, &definition.source)?;
+            stored.insert(query_doc::VIEW_DELETED, false)?;
+            let target = stored.ensure_mergeable_map(query_doc::VIEW_DEFINITION)?;
+            target.insert(query_doc::LANGUAGE, definition.language.as_str())?;
+            replace_text(
+                &target.ensure_mergeable_text(query_doc::SOURCE)?,
+                &definition.source,
+            )?;
             super::write_query_plan_state(&target, definition.plan.as_ref())?;
         }
         Ok(())
@@ -2484,10 +2512,16 @@ impl GraphCore {
         for seed in &plan.dependencies {
             match seed {
                 EntitySeed::RegularPage { page_id, title } => {
-                    self.ensure_page(page_id, "regular", Some(title), None, now)?;
+                    self.ensure_page(page_id, builtin::PAGE_KIND_REGULAR, Some(title), None, now)?;
                 }
                 EntitySeed::JournalPage { page_id, date } => {
-                    self.ensure_page(page_id, "journal", None, Some(date.clone()), now)?;
+                    self.ensure_page(
+                        page_id,
+                        builtin::PAGE_KIND_JOURNAL,
+                        None,
+                        Some(date.clone()),
+                        now,
+                    )?;
                 }
                 EntitySeed::Tag { tag_id, name } => {
                     self.ensure_tag(tag_id, name, now)?;
@@ -2505,13 +2539,17 @@ impl GraphCore {
             now,
             |meta, item| {
                 if let PlannedBlockContent::Inline(atoms) = &item.content {
-                    Self::insert_inline_atoms(&meta.ensure_mergeable_text("content")?, 0, atoms)?;
+                    Self::insert_inline_atoms(
+                        &meta.ensure_mergeable_text(node::CONTENT)?,
+                        0,
+                        atoms,
+                    )?;
                 }
-                let bag = meta.ensure_mergeable_map("properties")?;
+                let bag = meta.ensure_mergeable_map(node::PROPERTIES)?;
                 for field in &item.properties {
                     Self::write_planned_property(&bag, field)?;
                 }
-                let tag_refs = meta.ensure_mergeable_map("tag_refs")?;
+                let tag_refs = meta.ensure_mergeable_map(node::TAG_REFS)?;
                 for tag_id in &item.tags {
                     tag_refs.insert(tag_id.as_str(), true)?;
                 }
@@ -2533,7 +2571,7 @@ impl GraphCore {
         let meta = outline.get_meta(node)?;
         initialize_created_node(&meta, "", now)?;
         if !plan.tail.is_empty() {
-            meta.ensure_mergeable_text("content")?
+            meta.ensure_mergeable_text(node::CONTENT)?
                 .apply_delta(&plan.tail)?;
         }
         if plan.truncate > 0 {
@@ -2666,7 +2704,7 @@ impl GraphCore {
     fn tag_reference_targets(&self, tag_id: &TagId) -> Result<Vec<TagReferenceTarget>, CoreError> {
         let mut owners = Vec::new();
         crate::entities::all(&self.doc).for_each(|id, value| {
-            if let Some(record) = value_into_map(value) {
+            if let Some(record) = as_map(value) {
                 owners.push((crate::entities::owner(id, &record), record));
             }
         });
@@ -2675,8 +2713,8 @@ impl GraphCore {
         let mut targets = Vec::new();
         for (owner, map) in owners {
             let root_tagged = node_has_tag(&crate::entities::root(&map), tag_id);
-            let outline = match map.get("outline") {
-                Some(value) => value_into_tree(value).ok_or_else(|| {
+            let outline = match map.get(record::OUTLINE) {
+                Some(value) => as_tree(value).ok_or_else(|| {
                     CoreError::InvalidHierarchy("owner outline is invalid".into())
                 })?,
                 None if matches!(owner, OutlineOwner::Tag { .. }) => continue,

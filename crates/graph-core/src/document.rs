@@ -5,6 +5,10 @@
 //! projection, compiling a query, or applying editor policy.
 
 use crate::core::CoreError;
+use crate::schema::{
+    keys::{builtin, field, meta, node, query_doc, record, root, settings},
+    raw::{as_string, child_map, map_bool, map_i64, map_string, map_u32},
+};
 use domain::{
     Cardinality, DefaultQueryId, GraphId, PageId, PropertyKey, PropertyType, PropertyValue,
     QUERY_DOCUMENT_SCHEMA, QUERY_DOCUMENT_VERSION, QUERY_LANGUAGE, QueryPlan, QueryViewColumn,
@@ -23,24 +27,14 @@ pub(crate) const MAX_ENTITY_NAME_BYTES: usize = 1024;
 pub(crate) const PAGE_REFERENCE_MARK: &str = "neoseq.page-reference";
 pub(crate) const PAGE_REFERENCE_CHAR: char = '\u{fffc}';
 
-/// One property field is one regular child-container generation selected by
-/// the containing bag's LWW register. Payloads merge only after replicas share
-/// that generation; concurrent first creations choose one whole child.
-pub(crate) const PROPERTY_SHAPE_KEY: &str = "shape";
-pub(crate) const PROPERTY_SINGLE_KEY: &str = "single";
-pub(crate) const PROPERTY_SET_KEY: &str = "set";
-pub(crate) const PROPERTY_DOCUMENT_KEY: &str = "document";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct StoredPropertyShape {
     pub(crate) value_type: PropertyType,
     pub(crate) cardinality: Cardinality,
 }
 
-/// Atomic authority register for one query definition. The explicit Raw state
-/// prevents legacy plan slots from becoming authoritative again after a plan
-/// is removed.
-pub(crate) const QUERY_PLAN_STATE_KEY: &str = "plan_state";
+/// The explicit Raw state prevents legacy plan slots from becoming
+/// authoritative again after a plan is removed.
 pub(crate) const QUERY_PLAN_STATE_VERSION: u32 = 1;
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -56,7 +50,7 @@ pub(crate) enum StoredPlanState {
 pub(crate) fn validate_causal_document(doc: &LoroDoc, graph_id: &GraphId) -> Result<(), CoreError> {
     validate_metadata(doc, graph_id)?;
     let homes = Homes::new(doc);
-    for (home, records) in HOMES.iter().zip(&homes.0) {
+    for (home, records) in root::HOMES.iter().zip(&homes.0) {
         for raw_id in records.keys() {
             homes.require_single(&raw_id)?;
             validate_document(home, &raw_id, records, &homes, true)?;
@@ -113,10 +107,10 @@ impl CausalChanges {
             return false;
         };
         match root.as_str() {
-            "meta" => self.metadata = true,
-            "graph_settings" => self.settings = true,
+            root::META => self.metadata = true,
+            root::GRAPH_SETTINGS => self.settings = true,
             _ => {
-                let Some(home) = HOMES.into_iter().find(|home| *home == root) else {
+                let Some(home) = root::HOMES.into_iter().find(|home| *home == root) else {
                     return false;
                 };
                 let Some(id) = key(1) else {
@@ -136,7 +130,7 @@ impl CausalChanges {
                     (None, _) => {
                         self.documents.insert((home, id));
                     }
-                    (Some("outline"), None) => {
+                    (Some(record::OUTLINE), None) => {
                         // The tree itself: blocks created, moved, or deleted.
                         let Diff::Tree(diff) = &change.diff else {
                             return false;
@@ -147,10 +141,10 @@ impl CausalChanges {
                             }
                         }
                     }
-                    (Some("outline"), Some((_, Index::Node(node)))) => {
+                    (Some(record::OUTLINE), Some((_, Index::Node(node)))) => {
                         self.blocks.insert((home, id, *node));
                     }
-                    (Some("outline"), Some(_)) => return false,
+                    (Some(record::OUTLINE), Some(_)) => return false,
                     (Some(_), _) => {
                         self.headers.insert((home, id));
                     }
@@ -201,21 +195,30 @@ pub(crate) fn validate_causal_changes(
             doc.get_map(*home).get(raw_id),
             &format!("document {raw_id}"),
         )?;
-        let outline = required_child_tree(&record, "outline", &format!("{home} {raw_id} outline"))?;
-        let owner = format!("{}:{raw_id}", if *home == "tags" { "tag" } else { "page" });
+        let outline = required_child_tree(
+            &record,
+            record::OUTLINE,
+            &format!("{home} {raw_id} outline"),
+        )?;
+        let owner = format!(
+            "{}:{raw_id}",
+            if *home == root::LEGACY_TAGS {
+                "tag"
+            } else {
+                "page"
+            }
+        );
         validate_outline_node(&outline, *node, &homes, &owner)?;
     }
     Ok(())
 }
-
-const HOMES: [&str; 3] = ["entities", "pages", "tags"];
 
 /// The storage homes, answering document lookups in place.
 struct Homes([LoroMap; 3]);
 
 impl Homes {
     fn new(doc: &LoroDoc) -> Self {
-        Self(HOMES.map(|home| doc.get_map(home)))
+        Self(root::HOMES.map(|home| doc.get_map(home)))
     }
 
     fn contains(&self, id: &PageId) -> bool {
@@ -248,7 +251,7 @@ fn validate_document(
     homes: &Homes,
     with_outline: bool,
 ) -> Result<(), CoreError> {
-    let (outline, owner) = if home == "tags" {
+    let (outline, owner) = if home == root::LEGACY_TAGS {
         let tag_id = TagId::new(raw_id.to_string())
             .map_err(|_| invalid(format!("tag id is invalid: {raw_id}")))?;
         let tag = required_map(records.get(raw_id), &format!("tag {tag_id}"))?;
@@ -274,12 +277,12 @@ fn validate_document(
 
 /// The kind register and defaults any home may carry after a conversion.
 fn validate_entity_fields(record: &LoroMap) -> Result<(), CoreError> {
-    if let Some(value) = record.get("kind")
-        && !matches!(value, ValueOrContainer::Value(LoroValue::String(value)) if value.as_ref() == "page" || value.as_ref() == "tag")
+    if let Some(value) = record.get(record::KIND)
+        && !matches!(value, ValueOrContainer::Value(LoroValue::String(value)) if value.as_ref() == record::KIND_PAGE || value.as_ref() == record::KIND_TAG)
     {
         return Err(invalid("invalid document kind or defaults".into()));
     }
-    if let Some(value) = record.get("defaults") {
+    if let Some(value) = record.get(record::DEFAULTS) {
         required_map(Some(value), "document defaults")
             .and_then(|bag| validate_property_bag(&bag, "document defaults"))
             .map_err(|_| invalid("invalid document kind or defaults".into()))?;
@@ -288,12 +291,12 @@ fn validate_entity_fields(record: &LoroMap) -> Result<(), CoreError> {
 }
 
 fn validate_metadata(doc: &LoroDoc, graph_id: &GraphId) -> Result<(), CoreError> {
-    let meta = doc.get_map("meta");
-    match map_string(&meta, "graph_id") {
+    let meta = doc.get_map(root::META);
+    match map_string(&meta, meta::GRAPH_ID) {
         Some(value) if value == graph_id.as_str() => {}
         _ => return Err(CoreError::SnapshotGraphMismatch),
     }
-    let stored = map_i64(&meta, "schema_version").unwrap_or(0);
+    let stored = map_i64(&meta, meta::SCHEMA_VERSION).unwrap_or(0);
     let schema = u32::try_from(stored).map_err(|_| CoreError::UnsupportedSchema(stored))?;
     if !domain::supports_document_schema(schema) {
         return Err(CoreError::UnsupportedSchema(stored));
@@ -303,32 +306,38 @@ fn validate_metadata(doc: &LoroDoc, graph_id: &GraphId) -> Result<(), CoreError>
 
 /// A page record without its blocks; returns its outline.
 fn validate_page_header(page_id: &PageId, page: &LoroMap) -> Result<LoroTree, CoreError> {
-    let root = required_child_map(page, "root", &format!("page {page_id} root"))?;
-    let text = required_child_text(&root, "content", &format!("page {page_id} title"))?;
-    let register = match page.get("name") {
+    let root = required_child_map(page, record::ROOT, &format!("page {page_id} root"))?;
+    let text = required_child_text(&root, node::CONTENT, &format!("page {page_id} title"))?;
+    let register = match page.get(record::NAME) {
         None => None,
         Some(ValueOrContainer::Value(LoroValue::String(name))) => Some(name.to_string()),
         Some(_) => return Err(invalid(format!("page {page_id} name is invalid"))),
     };
-    let properties =
-        required_child_map(&root, "properties", &format!("page {page_id} properties"))?;
-    let tag_refs =
-        required_child_map(&root, "tag_refs", &format!("page {page_id} tag references"))?;
+    let properties = required_child_map(
+        &root,
+        node::PROPERTIES,
+        &format!("page {page_id} properties"),
+    )?;
+    let tag_refs = required_child_map(
+        &root,
+        node::TAG_REFS,
+        &format!("page {page_id} tag references"),
+    )?;
     validate_tag_references(&tag_refs, &format!("page {page_id}"))?;
     validate_property_bag(&properties, &format!("page {page_id} properties"))?;
     let deleted = validate_lifecycle(&properties, true, &format!("page {page_id}"))?;
 
     let kind = validate_single_string_property(
         &properties,
-        "builtin.page-kind",
+        builtin::PAGE_KIND,
         true,
         &format!("page {page_id}"),
     )?
     .expect("required property was validated");
-    if kind != "regular" && kind != "journal" {
+    if kind != builtin::PAGE_KIND_REGULAR && kind != builtin::PAGE_KIND_JOURNAL {
         return Err(invalid(format!("page {page_id} kind is invalid")));
     }
-    let require_name = !deleted && kind == "regular";
+    let require_name = !deleted && kind == builtin::PAGE_KIND_REGULAR;
     if let Some(name) = &register {
         validate_entity_name(name, "page", require_name, true)?;
     }
@@ -340,20 +349,21 @@ fn validate_page_header(page_id: &PageId, page: &LoroMap) -> Result<LoroTree, Co
         register.is_none() && require_name,
         false,
     )?;
-    required_child_tree(page, "outline", &format!("page {page_id} outline"))
+    required_child_tree(page, record::OUTLINE, &format!("page {page_id} outline"))
 }
 
 /// A tag record without its blocks; returns its outline.
 fn validate_tag_header(tag_id: &TagId, tag: &LoroMap) -> Result<LoroTree, CoreError> {
-    let name = map_string(tag, "name")
+    let name = map_string(tag, record::NAME)
         .ok_or_else(|| invalid(format!("tag {tag_id} name is missing or invalid")))?;
-    let properties = required_child_map(tag, "properties", &format!("tag {tag_id} properties"))?;
-    let defaults = required_child_map(tag, "defaults", &format!("tag {tag_id} defaults"))?;
+    let properties =
+        required_child_map(tag, node::PROPERTIES, &format!("tag {tag_id} properties"))?;
+    let defaults = required_child_map(tag, record::DEFAULTS, &format!("tag {tag_id} defaults"))?;
     validate_property_bag(&properties, &format!("tag {tag_id} properties"))?;
     validate_property_bag(&defaults, &format!("tag {tag_id} defaults"))?;
     let deleted = validate_lifecycle(&properties, true, &format!("tag {tag_id}"))?;
     validate_entity_name(&name, "tag", !deleted, true)?;
-    required_child_tree(tag, "outline", &format!("tag {tag_id} outline"))
+    required_child_tree(tag, record::OUTLINE, &format!("tag {tag_id} outline"))
 }
 
 fn validate_outline_node(
@@ -372,17 +382,17 @@ fn validate_outline_node(
     }
     let content = required_child_text(
         &meta,
-        "content",
+        node::CONTENT,
         &format!("{owner}: block {block_id} content"),
     )?;
     let properties = required_child_map(
         &meta,
-        "properties",
+        node::PROPERTIES,
         &format!("{owner}: block {block_id} properties"),
     )?;
     let tag_refs = required_child_map(
         &meta,
-        "tag_refs",
+        node::TAG_REFS,
         &format!("{owner}: block {block_id} tag references"),
     )?;
     validate_property_bag(
@@ -454,10 +464,10 @@ fn validate_lifecycle(
     deletable: bool,
     owner: &str,
 ) -> Result<bool, CoreError> {
-    validate_single_string_property(properties, "builtin.created-at", true, owner)?;
-    validate_single_string_property(properties, "builtin.updated-at", true, owner)?;
+    validate_single_string_property(properties, builtin::CREATED_AT, true, owner)?;
+    validate_single_string_property(properties, builtin::UPDATED_AT, true, owner)?;
     let deleted =
-        validate_single_string_property(properties, "builtin.deleted-at", false, owner)?.is_some();
+        validate_single_string_property(properties, builtin::DELETED_AT, false, owner)?.is_some();
     if deleted && !deletable {
         return Err(invalid(format!("{owner}: block lifecycle is invalid")));
     }
@@ -471,7 +481,7 @@ fn validate_single_string_property(
     owner: &str,
 ) -> Result<Option<String>, CoreError> {
     let key = PropertyKey::new(raw_key).expect("static property key");
-    let Some(field) = properties.get(raw_key).and_then(value_into_map) else {
+    let Some(field) = child_map(properties, raw_key) else {
         if required {
             return Err(invalid(format!("{owner}: property {raw_key} is missing")));
         }
@@ -485,8 +495,8 @@ fn validate_single_string_property(
     }
 
     let encoded = field
-        .get(PROPERTY_SINGLE_KEY)
-        .and_then(value_into_string)
+        .get(field::SINGLE)
+        .and_then(as_string)
         .ok_or_else(|| invalid(format!("{owner}: property {raw_key} value is missing")))?;
     let value: PropertyValue = serde_json::from_str(&encoded)?;
     validate_property(&key, &value, Cardinality::Single)?;
@@ -511,32 +521,32 @@ fn validate_property_bag(properties: &LoroMap, owner: &str) -> Result<(), CoreEr
         validate_property_shape(&key, shape.value_type, shape.cardinality)?;
 
         let payload_key = match (shape.value_type, shape.cardinality) {
-            (PropertyType::Document, Cardinality::Single) => PROPERTY_DOCUMENT_KEY,
+            (PropertyType::Document, Cardinality::Single) => field::DOCUMENT,
             (PropertyType::Document, Cardinality::Set) => {
                 return Err(invalid(format!("{label} document cardinality is invalid")));
             }
-            (_, Cardinality::Single) => PROPERTY_SINGLE_KEY,
-            (_, Cardinality::Set) => PROPERTY_SET_KEY,
+            (_, Cardinality::Single) => field::SINGLE,
+            (_, Cardinality::Set) => field::SET,
         };
         for slot in field.keys() {
-            if slot.as_ref() != PROPERTY_SHAPE_KEY && slot.as_ref() != payload_key {
+            if slot.as_ref() != field::SHAPE && slot.as_ref() != payload_key {
                 return Err(invalid(format!("{label} contains an invalid slot: {slot}")));
             }
         }
 
         match (shape.value_type, shape.cardinality) {
             (PropertyType::Document, Cardinality::Single) => {
-                let document = required_child_map(&field, PROPERTY_DOCUMENT_KEY, &label)?;
+                let document = required_child_map(&field, field::DOCUMENT, &label)?;
                 validate_query_document(&document, &label)?;
             }
             (PropertyType::Document, Cardinality::Set) => unreachable!(),
             (_, Cardinality::Single) => {
-                if let Some(value) = field.get(PROPERTY_SINGLE_KEY) {
+                if let Some(value) = field.get(field::SINGLE) {
                     validate_stored_property_value(value, &key, shape, &label)?;
                 }
             }
             (_, Cardinality::Set) => {
-                let values = required_child_map(&field, PROPERTY_SET_KEY, &label)?;
+                let values = required_child_map(&field, field::SET, &label)?;
                 for member in values.keys() {
                     let value = values.get(&member).ok_or_else(|| {
                         invalid(format!("{label} member disappeared during validation"))
@@ -554,8 +564,8 @@ fn validate_property_bag(properties: &LoroMap, owner: &str) -> Result<(), CoreEr
 
 fn stored_property_shape(field: &LoroMap, label: &str) -> Result<StoredPropertyShape, CoreError> {
     let encoded = field
-        .get(PROPERTY_SHAPE_KEY)
-        .and_then(value_into_string)
+        .get(field::SHAPE)
+        .and_then(as_string)
         .ok_or_else(|| invalid(format!("{label} shape is missing or invalid")))?;
     serde_json::from_str(&encoded).map_err(|_| invalid(format!("{label} shape is invalid")))
 }
@@ -566,7 +576,7 @@ fn validate_stored_property_value(
     shape: StoredPropertyShape,
     label: &str,
 ) -> Result<PropertyValue, CoreError> {
-    let encoded = value_into_string(value)
+    let encoded = as_string(value)
         .ok_or_else(|| invalid(format!("{label} value is not an atomic string")))?;
     let value: PropertyValue =
         serde_json::from_str(&encoded).map_err(|_| invalid(format!("{label} value is invalid")))?;
@@ -586,34 +596,40 @@ fn property_member_slot(value: &PropertyValue) -> Result<String, CoreError> {
 }
 
 fn validate_graph_settings(doc: &LoroDoc) -> Result<(), CoreError> {
-    let settings = doc.get_map("graph_settings");
-    if map_i64(&settings, "schema_version") != Some(i64::from(GRAPH_SETTINGS_SCHEMA_VERSION)) {
+    let settings = doc.get_map(root::GRAPH_SETTINGS);
+    if map_i64(&settings, settings::SCHEMA_VERSION)
+        != Some(i64::from(GRAPH_SETTINGS_SCHEMA_VERSION))
+    {
         return Err(invalid(
             "graph settings schema is missing or unsupported".to_owned(),
         ));
     }
-    let queries = required_child_map(&settings, "default_queries", "graph default queries")?;
+    let queries = required_child_map(
+        &settings,
+        settings::DEFAULT_QUERIES,
+        "graph default queries",
+    )?;
     for raw_id in queries.keys() {
         let query_id = DefaultQueryId::new(raw_id.to_string())
             .map_err(|_| invalid(format!("default query id is invalid: {raw_id}")))?;
         let entry = required_map(queries.get(&raw_id), &format!("default query {query_id}"))?;
-        let deleted = map_bool(&entry, "deleted")
+        let deleted = map_bool(&entry, settings::ENTRY_DELETED)
             .ok_or_else(|| invalid(format!("default query {query_id} tombstone is invalid")))?;
         if deleted {
             continue;
         }
-        let title = map_string(&entry, "title")
+        let title = map_string(&entry, settings::ENTRY_TITLE)
             .ok_or_else(|| invalid(format!("default query {query_id} title is invalid")))?;
         if title.chars().count() > MAX_DEFAULT_QUERY_TITLE {
             return Err(invalid(format!(
                 "default query {query_id} title is too long"
             )));
         }
-        map_u32(&entry, "position")
+        map_u32(&entry, settings::ENTRY_POSITION)
             .ok_or_else(|| invalid(format!("default query {query_id} position is invalid")))?;
         let document = required_child_map(
             &entry,
-            "document",
+            settings::ENTRY_DOCUMENT,
             &format!("default query {query_id} document"),
         )?;
         validate_query_document(&document, &format!("default query {query_id} document"))?;
@@ -622,42 +638,42 @@ fn validate_graph_settings(doc: &LoroDoc) -> Result<(), CoreError> {
 }
 
 fn validate_query_document(document: &LoroMap, label: &str) -> Result<(), CoreError> {
-    if map_string(document, "schema").as_deref() != Some(QUERY_DOCUMENT_SCHEMA)
-        || map_u32(document, "version") != Some(QUERY_DOCUMENT_VERSION)
+    if map_string(document, query_doc::SCHEMA).as_deref() != Some(QUERY_DOCUMENT_SCHEMA)
+        || map_u32(document, query_doc::VERSION) != Some(QUERY_DOCUMENT_VERSION)
     {
         return Err(invalid(format!("{label} header is missing or unsupported")));
     }
-    let default_view = map_string(document, "default_view_id")
+    let default_view = map_string(document, query_doc::DEFAULT_VIEW_ID)
         .ok_or_else(|| invalid(format!("{label} default view is invalid")))?;
     QueryViewId::new(default_view)
         .map_err(|_| invalid(format!("{label} default view is invalid")))?;
-    let views = required_child_map(document, "views", &format!("{label} views"))?;
+    let views = required_child_map(document, query_doc::VIEWS, &format!("{label} views"))?;
     for raw_id in views.keys() {
         QueryViewId::new(raw_id.to_string())
             .map_err(|_| invalid(format!("{label} view id is invalid: {raw_id}")))?;
         let view = required_map(views.get(&raw_id), &format!("{label} view {raw_id}"))?;
-        let deleted = map_bool(&view, "deleted")
+        let deleted = map_bool(&view, query_doc::VIEW_DELETED)
             .ok_or_else(|| invalid(format!("{label} view {raw_id} tombstone is invalid")))?;
         if deleted {
             continue;
         }
-        map_string(&view, "name")
+        map_string(&view, query_doc::VIEW_NAME)
             .ok_or_else(|| invalid(format!("{label} view {raw_id} name is invalid")))?;
-        match map_string(&view, "kind").as_deref() {
-            Some("table" | "list") => {}
+        match map_string(&view, query_doc::VIEW_KIND).as_deref() {
+            Some(query_doc::VIEW_KIND_TABLE | query_doc::VIEW_KIND_LIST) => {}
             _ => return Err(invalid(format!("{label} view {raw_id} kind is invalid"))),
         }
-        map_u32(&view, "position")
+        map_u32(&view, query_doc::VIEW_POSITION)
             .ok_or_else(|| invalid(format!("{label} view {raw_id} position is invalid")))?;
-        let columns = map_string(&view, "columns")
+        let columns = map_string(&view, query_doc::VIEW_COLUMNS)
             .ok_or_else(|| invalid(format!("{label} view {raw_id} columns are invalid")))?;
         serde_json::from_str::<Vec<QueryViewColumn>>(&columns)
             .map_err(|_| invalid(format!("{label} view {raw_id} columns are invalid")))?;
-        map_string(&view, "options")
+        map_string(&view, query_doc::VIEW_OPTIONS)
             .ok_or_else(|| invalid(format!("{label} view {raw_id} options are invalid")))?;
         let definition = required_child_map(
             &view,
-            "definition",
+            query_doc::VIEW_DEFINITION,
             &format!("{label} view {raw_id} definition"),
         )?;
         validate_query_definition(&definition, &format!("{label} view {raw_id}"))?;
@@ -666,10 +682,14 @@ fn validate_query_document(document: &LoroMap, label: &str) -> Result<(), CoreEr
 }
 
 fn validate_query_definition(definition: &LoroMap, label: &str) -> Result<(), CoreError> {
-    if map_string(definition, "language").as_deref() != Some(QUERY_LANGUAGE) {
+    if map_string(definition, query_doc::LANGUAGE).as_deref() != Some(QUERY_LANGUAGE) {
         return Err(invalid(format!("{label} query language is invalid")));
     }
-    required_child_text(definition, "source", &format!("{label} query source"))?;
+    required_child_text(
+        definition,
+        query_doc::SOURCE,
+        &format!("{label} query source"),
+    )?;
     decode_query_plan_state(definition, label).map(|_| ())
 }
 
@@ -686,8 +706,8 @@ pub(crate) fn decode_query_plan_state(
 ) -> Result<Option<QueryPlan>, CoreError> {
     // The discriminated register is authoritative. Legacy values beside it are
     // inert, including when the canonical state explicitly says Raw.
-    if let Some(value) = definition.get(QUERY_PLAN_STATE_KEY) {
-        let encoded = value_into_string(value)
+    if let Some(value) = definition.get(query_doc::PLAN_STATE) {
+        let encoded = as_string(value)
             .ok_or_else(|| invalid(format!("{label} query plan state is invalid")))?;
         let state: StoredPlanState = serde_json::from_str(&encoded)
             .map_err(|_| invalid(format!("{label} query plan state is invalid")))?;
@@ -711,8 +731,8 @@ pub(crate) fn decode_query_plan_state(
     // Read compatibility for documents written before `plan_state`. Presence
     // is checked separately from type so malformed or partial pairs cannot be
     // mistaken for a Raw definition.
-    let version = definition.get("plan_version");
-    let payload = definition.get("plan");
+    let version = definition.get(query_doc::LEGACY_PLAN_VERSION);
+    let payload = definition.get(query_doc::LEGACY_PLAN);
     match (version, payload) {
         (None, None) => Ok(None),
         (
@@ -779,13 +799,6 @@ fn required_map(value: Option<ValueOrContainer>, label: &str) -> Result<LoroMap,
     }
 }
 
-fn value_into_map(value: ValueOrContainer) -> Option<LoroMap> {
-    match value {
-        ValueOrContainer::Container(Container::Map(map)) => Some(map),
-        _ => None,
-    }
-}
-
 fn required_child_tree(parent: &LoroMap, key: &str, label: &str) -> Result<LoroTree, CoreError> {
     match parent.get(key) {
         Some(ValueOrContainer::Container(Container::Tree(tree))) => Ok(tree),
@@ -797,35 +810,6 @@ fn required_child_text(parent: &LoroMap, key: &str, label: &str) -> Result<LoroT
     match parent.get(key) {
         Some(ValueOrContainer::Container(Container::Text(text))) => Ok(text),
         _ => Err(invalid(format!("{label} is missing or not text"))),
-    }
-}
-
-fn value_into_string(value: ValueOrContainer) -> Option<String> {
-    match value {
-        ValueOrContainer::Value(LoroValue::String(value)) => Some((*value).clone()),
-        _ => None,
-    }
-}
-
-fn map_string(map: &LoroMap, key: &str) -> Option<String> {
-    map.get(key).and_then(value_into_string)
-}
-
-fn map_i64(map: &LoroMap, key: &str) -> Option<i64> {
-    match map.get(key) {
-        Some(ValueOrContainer::Value(LoroValue::I64(value))) => Some(value),
-        _ => None,
-    }
-}
-
-fn map_u32(map: &LoroMap, key: &str) -> Option<u32> {
-    map_i64(map, key).and_then(|value| u32::try_from(value).ok())
-}
-
-fn map_bool(map: &LoroMap, key: &str) -> Option<bool> {
-    match map.get(key) {
-        Some(ValueOrContainer::Value(LoroValue::Bool(value))) => Some(value),
-        _ => None,
     }
 }
 
@@ -848,7 +832,7 @@ mod tests {
         definition.insert("plan", "not json").unwrap();
         definition
             .insert(
-                QUERY_PLAN_STATE_KEY,
+                query_doc::PLAN_STATE,
                 serde_json::to_string(&StoredPlanState::Raw).unwrap(),
             )
             .unwrap();
@@ -861,7 +845,7 @@ mod tests {
         let plan = future_plan();
         definition
             .insert(
-                QUERY_PLAN_STATE_KEY,
+                query_doc::PLAN_STATE,
                 serde_json::to_string(&StoredPlanState::Built {
                     version: QUERY_PLAN_STATE_VERSION,
                     plan: plan.clone(),
@@ -878,7 +862,7 @@ mod tests {
         // pair beside it.
         definition.insert("plan_version", 1_i64).unwrap();
         definition.insert("plan", "{}").unwrap();
-        definition.insert(QUERY_PLAN_STATE_KEY, "{").unwrap();
+        definition.insert(query_doc::PLAN_STATE, "{").unwrap();
         assert!(matches!(
             decode_query_plan_state(&definition, "definition"),
             Err(CoreError::InvalidHierarchy(message))

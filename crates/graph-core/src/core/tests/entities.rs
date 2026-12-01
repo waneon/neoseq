@@ -746,13 +746,13 @@ fn clone_snapshot_gets_a_new_graph_identity_without_losing_graph_state() {
     assert!(result.update.is_empty(), "the copied journal day is reused");
 
     let page_map = cloned.require_page(&page()).unwrap();
-    let outline = page_map.get("outline").and_then(value_into_tree).unwrap();
+    let outline = page_map.get("outline").and_then(as_tree).unwrap();
     let copied_block = outline.nodes().into_iter().next().unwrap();
     let bag = outline
         .get_meta(copied_block)
         .unwrap()
         .get("properties")
-        .and_then(value_into_map)
+        .and_then(as_map)
         .unwrap();
     let document = require_query_document(&bag).unwrap();
     let source = decode_query_document(&document).unwrap().views[0]

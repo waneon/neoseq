@@ -1,7 +1,11 @@
 //! Explicit compatibility at the portable-copy boundary. Live replicas and
 //! recovery continue to require the current schema.
 
-use crate::{CoreError, GraphCore, SCHEMA_VERSION, document::StoredPropertyShape};
+use crate::{
+    CoreError, GraphCore, SCHEMA_VERSION,
+    document::StoredPropertyShape,
+    schema::keys::{field, meta, node, record, root},
+};
 use domain::{Cardinality, GraphId, PropertyField, PropertyType, validate_property_field};
 use loro::{Container, ExportMode, LoroDoc, LoroMap, LoroValue, ValueOrContainer};
 use std::collections::BTreeMap;
@@ -19,13 +23,13 @@ impl GraphCore {
             SCHEMA_VERSION | 7 | 8 => Self::from_snapshot(graph_id, peer_id, snapshot),
             6 => {
                 let doc = LoroDoc::from_snapshot(snapshot)?;
-                let meta = doc.get_map("meta");
-                if !matches!(meta.get("graph_id"), Some(ValueOrContainer::Value(LoroValue::String(value))) if value.as_ref() == graph_id.as_str())
+                let meta = doc.get_map(root::META);
+                if !matches!(meta.get(meta::GRAPH_ID), Some(ValueOrContainer::Value(LoroValue::String(value))) if value.as_ref() == graph_id.as_str())
                 {
                     return Err(CoreError::SnapshotGraphMismatch);
                 }
                 if !matches!(
-                    meta.get("schema_version"),
+                    meta.get(meta::SCHEMA_VERSION),
                     Some(ValueOrContainer::Value(LoroValue::I64(6)))
                 ) {
                     return Err(invalid("archive manifest and snapshot schemas disagree"));
@@ -38,7 +42,7 @@ impl GraphCore {
                 crate::core::configure_inline_content(&doc);
                 doc.set_peer_id(peer_id)?;
                 migrate_v6(&doc)?;
-                meta.insert("schema_version", i64::from(SCHEMA_VERSION))?;
+                meta.insert(meta::SCHEMA_VERSION, i64::from(SCHEMA_VERSION))?;
                 meta.delete("minimum_writer_schema")?;
                 meta.delete("applied_migrations")?;
                 doc.set_next_commit_origin("system:archive-migration");
@@ -62,18 +66,19 @@ fn map(value: Option<ValueOrContainer>) -> Result<LoroMap, CoreError> {
 }
 
 fn migrate_v6(doc: &LoroDoc) -> Result<(), CoreError> {
-    for root in ["pages", "tags"] {
-        let entities = doc.get_map(root);
+    for home in [root::LEGACY_PAGES, root::LEGACY_TAGS] {
+        let entities = doc.get_map(home);
         for id in entities.keys() {
             let entity = map(entities.get(&id))?;
-            if root == "pages" {
-                let node = map(entity.get("root"))?;
-                migrate_bag(&map(node.get("properties"))?)?;
+            if home == root::LEGACY_PAGES {
+                let node = map(entity.get(record::ROOT))?;
+                migrate_bag(&map(node.get(node::PROPERTIES))?)?;
             } else {
-                migrate_bag(&map(entity.get("properties"))?)?;
-                migrate_bag(&map(entity.get("defaults"))?)?;
+                migrate_bag(&map(entity.get(node::PROPERTIES))?)?;
+                migrate_bag(&map(entity.get(record::DEFAULTS))?)?;
             }
-            let Some(ValueOrContainer::Container(Container::Tree(outline))) = entity.get("outline")
+            let Some(ValueOrContainer::Container(Container::Tree(outline))) =
+                entity.get(record::OUTLINE)
             else {
                 return Err(invalid("schema 6 archive is missing a required outline"));
             };
@@ -82,7 +87,7 @@ fn migrate_v6(doc: &LoroDoc) -> Result<(), CoreError> {
                 if metadata.is_empty() && outline.is_node_deleted(&node)? {
                     continue;
                 }
-                migrate_bag(&map(metadata.get("properties"))?)?;
+                migrate_bag(&map(metadata.get(node::PROPERTIES))?)?;
             }
         }
     }
@@ -111,14 +116,14 @@ fn migrate_bag(bag: &LoroMap) -> Result<(), CoreError> {
         validate_property_field(&marker)?;
         let field = bag.insert_container(key, LoroMap::new())?;
         field.insert(
-            "shape",
+            field::SHAPE,
             serde_json::to_string(&StoredPropertyShape {
                 value_type: marker.value_type,
                 cardinality: marker.cardinality,
             })?,
         )?;
         if marker.cardinality == Cardinality::Set {
-            field.ensure_mergeable_map("set")?;
+            field.ensure_mergeable_map(field::SET)?;
         }
         fields.insert(key, (marker, field));
     }
@@ -144,13 +149,13 @@ fn migrate_bag(bag: &LoroMap) -> Result<(), CoreError> {
             ("s", value_type, Cardinality::Single, ValueOrContainer::Value(value))
                 if value_type != PropertyType::Document =>
             {
-                field.insert("single", value.clone())?;
+                field.insert(field::SINGLE, value.clone())?;
             }
             ("r", value_type, Cardinality::Set, ValueOrContainer::Value(value))
                 if value_type != PropertyType::Document =>
             {
                 field
-                    .ensure_mergeable_map("set")?
+                    .ensure_mergeable_map(field::SET)?
                     .insert(member.expect("set member parsed above"), value.clone())?;
             }
             (
@@ -159,7 +164,7 @@ fn migrate_bag(bag: &LoroMap) -> Result<(), CoreError> {
                 Cardinality::Single,
                 ValueOrContainer::Container(Container::Map(document)),
             ) => {
-                copy_document(document, &field.ensure_mergeable_map("document")?, 0)?;
+                copy_document(document, &field.ensure_mergeable_map(field::DOCUMENT)?, 0)?;
             }
             _ => {
                 return Err(invalid(

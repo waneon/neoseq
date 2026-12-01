@@ -1,29 +1,30 @@
 //! One document identity and name space. Legacy storage homes are immutable:
 //! reading them in place preserves Loro tree/container IDs and offline history.
 use crate::core::CoreError;
+use crate::schema::keys::{node, record, root};
 use domain::{EntityKind, OutlineOwner, PageId, TagId};
 use loro::{Container, LoroDoc, LoroMap, ValueOrContainer};
 
 pub(crate) fn root(record: &LoroMap) -> LoroMap {
-    match record.get("root") {
+    match record.get(record::ROOT) {
         Some(ValueOrContainer::Container(Container::Map(root))) => root,
         _ => record.clone(), // schema 7 tag
     }
 }
 
 pub(crate) fn kind(record: &LoroMap) -> EntityKind {
-    match record.get("kind") {
+    match record.get(record::KIND) {
         Some(ValueOrContainer::Value(loro::LoroValue::String(value)))
-            if value.as_ref() == "tag" =>
+            if value.as_ref() == record::KIND_TAG =>
         {
             EntityKind::Tag
         }
         Some(ValueOrContainer::Value(loro::LoroValue::String(value)))
-            if value.as_ref() == "page" =>
+            if value.as_ref() == record::KIND_PAGE =>
         {
             EntityKind::Page
         }
-        _ if record.get("root").is_none() => EntityKind::Tag,
+        _ if record.get(record::ROOT).is_none() => EntityKind::Tag,
         _ => EntityKind::Page,
     }
 }
@@ -32,9 +33,9 @@ pub(crate) fn kind(record: &LoroMap) -> EntityKind {
 /// already stored theirs so). A schema-8 document that has not been renamed
 /// since still holds its name as the root text.
 pub(crate) fn name(record: &LoroMap) -> Option<String> {
-    match record.get("name") {
+    match record.get(record::NAME) {
         Some(ValueOrContainer::Value(loro::LoroValue::String(value))) => Some(value.to_string()),
-        _ => match root(record).get("content") {
+        _ => match root(record).get(node::CONTENT) {
             Some(ValueOrContainer::Container(Container::Text(text))) => Some(text.to_string()),
             _ => None,
         },
@@ -44,10 +45,10 @@ pub(crate) fn name(record: &LoroMap) -> Option<String> {
 /// Concurrent renames resolve to one of the names, never a merge of both. The
 /// legacy root text is emptied so the register stays the only home.
 pub(crate) fn set_name(record: &LoroMap, name: &str) -> Result<(), CoreError> {
-    record.insert("name", name)?;
-    if record.get("root").is_some()
+    record.insert(record::NAME, name)?;
+    if record.get(record::ROOT).is_some()
         && let Some(ValueOrContainer::Container(Container::Text(text))) =
-            root(record).get("content")
+            root(record).get(node::CONTENT)
         && text.len_unicode() > 0
     {
         text.delete(0, text.len_unicode())?;
@@ -86,12 +87,12 @@ impl Entities<'_> {
     // Lookup is kind-independent: old routes, references and in-flight commands
     // retain their identity across a conversion. Admission checks kind separately.
     pub(crate) fn get(&self, id: &str) -> Option<ValueOrContainer> {
-        ["entities", "pages", "tags"]
+        root::HOMES
             .into_iter()
             .find_map(|home| self.doc.get_map(home).get(id))
     }
     pub(crate) fn for_each(&self, mut visit: impl FnMut(&str, ValueOrContainer)) {
-        for home in ["entities", "pages", "tags"] {
+        for home in root::HOMES {
             self.doc.get_map(home).for_each(|id, value| {
                 if self.tags_only {
                     let ValueOrContainer::Container(Container::Map(record)) = &value else {
