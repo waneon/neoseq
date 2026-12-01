@@ -15,7 +15,7 @@ describe("outline interaction state", () => {
       overlay: {
         kind: "slash",
         request: {
-          blockId: "pending-1",
+          blockId: "provisional:1",
           query: "q",
           start: 0,
           end: 2,
@@ -69,12 +69,12 @@ describe("outline interaction state", () => {
     });
   });
 
-  it("moves a completion overlay from a pending id to its canonical block id", () => {
+  it("moves a completion overlay from a reservation to its created block", () => {
     const anchor = document.createElement("textarea");
     const pending: OutlineOverlay = {
       kind: "hash",
       request: {
-        blockId: "pending-1",
+        blockId: "provisional:1",
         query: "tag",
         start: 0,
         end: 4,
@@ -86,9 +86,9 @@ describe("outline interaction state", () => {
 
     expect(
       overlayReducer(pending, {
-        type: "replace-pending-block",
-        pendingId: "pending-1",
-        blockId: "block-1",
+        type: "rename-block",
+        from: "provisional:1",
+        to: "block-1",
       }),
     ).toEqual({
       kind: "hash",

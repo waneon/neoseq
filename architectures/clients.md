@@ -55,8 +55,19 @@ input. Callers see immutable DTOs and cannot hold a Loro container.
 
 A failed presentation read cannot revoke a durable receipt. Before preparing
 another edit or recording a query frame, the session recovers any unpublished
-canonical state. A missed event resets the mapping baseline; a partial local
-mapping cannot describe the unseen changes.
+canonical state. Each canonical change is published once, as local or remote,
+with the core's text mappings. A missed event, or an event of the other origin,
+publishes the change without mappings, because a partial mapping cannot describe
+the unseen changes; editors then diff instead.
+
+A surface that must show a block before the core has created it reserves a
+provisional id from the session. Any command may name that id; the session
+substitutes the created id when the command reaches the core, because the
+creating command is ahead of it in the same queue. A command naming a block whose
+creation failed is rejected as a missing target. The created block is announced
+inside the notification that first publishes it, so views move their own state
+to the created id in the same render, and a view keeps the reservation as the
+row's identity so its editor is never remounted.
 
 A query answer retains the executed request, result descriptors, and canonical
 revision as one frame. A later authored plan cannot reinterpret an earlier
@@ -181,11 +192,13 @@ or block menu overlay may be open, and a pointer is exactly idle, selecting, or
 dragging with an optional drop target. Reducer transitions replace independent
 nullable flags so impossible combinations cannot be rendered or handed to a row.
 
-Semantic edit buffers belong to graph-scoped content sessions. The outline's
-generated-closer provenance and pending-row queue remain surface state in
-`features/outline/draft-state.ts`. Its adapter coordinates both: a pending ID is
-adopted, its later queued anchors are remapped, and its raced input moves to the
-canonical block in one transition. The outliner reads the same latest snapshot
+Semantic edit buffers belong to graph-scoped content sessions, one edit target
+per block. A target owns its draft and everything about how the draft reaches the
+graph: what is in flight, what a rejection restores, and what a peer's change or
+the block's removal does to it. A provisional block's target becomes the created
+block's target when it is announced. The outline's generated-closer provenance
+and pending structural operations remain surface state in
+`features/outline/draft-state.ts`. The outliner reads the same latest snapshot
 from async callbacks and React rendering; it has no independent force-render path.
 
 IME composition remains local until a composition boundary. Normal typing uses
@@ -239,11 +252,12 @@ Enter is one atomic `split_block` command; on an empty block it is instead an
 insert below, so the caret always lands on the new line. Visible rows are a pure
 projection of the authoritative outline, local drafts, and ordered pending outline
 operations. A pending split owns both visible effects: the source content before
-the boundary and the temporary row content after it. Therefore every visible atom
-belongs to exactly one row even before the command resolves. Reconciliation adopts
-the temporary identity atomically; rejection removes the whole projection. Pending
-operations may chain, and queued structural intents replay in order after IDs
-resolve.
+the boundary and the provisional row content after it. Therefore every visible atom
+belongs to exactly one row even before the command resolves. The creating command
+is queued when the row appears, and every later intent on the row (text, Tab,
+moves, undo, a completion choice) is an ordinary command naming its provisional
+id, so the outline never replays intents itself. Publication ends the pending
+operation; a rejection removes it with every row placed relative to it.
 
 Backspace at canonical offset zero merges with the line above: the previous
 sibling, or its last shown descendant when its children are expanded. Its pending

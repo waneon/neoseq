@@ -25,26 +25,20 @@ function outlineDraftReducer(
 }
 
 describe("outline draft state", () => {
-  it("adopts a pending row and remaps the next queued anchor atomically", () => {
+  it("lets a created row continue as its block and renames what was placed after it", () => {
     const first = {
       kind: "insert" as const,
-      id: "pending-1",
-      tempId: "pending-1",
+      blockId: "provisional:1",
       anchorId: "block-1",
       mode: "sibling" as const,
-      created: { markdown: "tail", pageReferences: [] },
-      dispatched: true,
-      structural: ["indent" as const],
+      created: { markdown: "", pageReferences: [] },
     };
     const second = {
       kind: "insert" as const,
-      id: "pending-2",
-      tempId: "pending-2",
-      anchorId: "pending-1",
+      blockId: "provisional:2",
+      anchorId: "provisional:1",
       mode: "sibling" as const,
-      created: { markdown: "next", pageReferences: [] },
-      dispatched: false,
-      deferred: [],
+      created: { markdown: "", pageReferences: [] },
     };
     let state = outlineDraftReducer(initialOutlineDraftState, {
       type: "enqueue",
@@ -52,21 +46,12 @@ describe("outline draft state", () => {
     });
     state = outlineDraftReducer(state, { type: "enqueue", operation: second });
     state = outlineDraftReducer(state, {
-      type: "edit",
-      id: "pending-1",
-      value: "tail typed",
-    });
-    state = outlineDraftReducer(state, {
-      type: "adopt",
-      tempId: "pending-1",
+      type: "created",
+      reservation: "provisional:1",
       blockId: "block-2",
-      typed: "tail typed",
     });
 
     expect(state.pendingOperations).toEqual([{ ...second, anchorId: "block-2" }]);
-    expect(projectBuffer(state.buffers.get("block-2")!, []).markdown).toBe("tail typed");
-    expect(projectContent(state.buffers.get("block-2")!.source, []).markdown).toBe("tail");
-    expect(state.buffers.has("pending-1")).toBe(false);
   });
 
   it("keeps baseline creation and generated closer provenance in one edit", () => {
@@ -84,56 +69,39 @@ describe("outline draft state", () => {
     expect(state.autoClosers.get("block-1")).toEqual([marker]);
   });
 
-  it("abandons only optimistic rows and their drafts", () => {
+  it("abandons a failed creation with every row placed after it, and nothing else", () => {
+    const creation = (blockId: string, anchorId: string) => ({
+      kind: "insert" as const,
+      blockId,
+      anchorId,
+      mode: "sibling" as const,
+      created: { markdown: "", pageReferences: [] },
+    });
     let state = outlineDraftReducer(initialOutlineDraftState, {
       type: "edit",
       id: "block-1",
       value: "kept",
       baselineIfAbsent: "",
     });
+    for (const operation of [
+      creation("provisional:1", "block-1"),
+      creation("provisional:2", "provisional:1"),
+      creation("provisional:3", "block-1"),
+    ]) {
+      state = outlineDraftReducer(state, { type: "enqueue", operation });
+    }
     state = outlineDraftReducer(state, {
-      type: "enqueue",
-      operation: {
-        kind: "insert",
-        id: "pending-1",
-        tempId: "pending-1",
-        anchorId: "block-1",
-        mode: "sibling",
-        created: { markdown: "lost", pageReferences: [] },
-        dispatched: false,
-        deferred: [],
-      },
+      type: "edit",
+      id: "provisional:2",
+      value: "lost",
     });
-    state = outlineDraftReducer(state, { type: "abandon-pending" });
+    state = outlineDraftReducer(state, { type: "abandon", blockIds: ["provisional:1"] });
 
-    expect(state.pendingOperations).toEqual([]);
+    expect(
+      state.pendingOperations.map((operation) => operation.kind !== "merge" && operation.blockId),
+    ).toEqual(["provisional:3"]);
     expect(projectBuffer(state.buffers.get("block-1")!, []).markdown).toBe("kept");
-    expect(state.buffers.has("pending-1")).toBe(false);
-  });
-
-  it("does not let an out-of-order acknowledgement consume the queue head", () => {
-    const state = outlineDraftReducer(initialOutlineDraftState, {
-      type: "enqueue",
-      operation: {
-        kind: "insert",
-        id: "pending-1",
-        tempId: "pending-1",
-        anchorId: "block-1",
-        mode: "sibling",
-        created: { markdown: "typed", pageReferences: [] },
-        dispatched: true,
-        deferred: [],
-      },
-    });
-
-    const unchanged = outlineDraftReducer(state, {
-      type: "adopt",
-      tempId: "pending-2",
-      blockId: "block-2",
-      typed: "wrong row",
-    });
-
-    expect(unchanged).toBe(state);
+    expect(state.buffers.has("provisional:2")).toBe(false);
   });
 
   it("owns the merged target draft until acknowledgement or failure", () => {
@@ -144,7 +112,6 @@ describe("outline draft state", () => {
       targetId: "block-1",
       merged: { markdown: "headtail", pageReferences: [] },
       joinCaret: 4,
-      dispatched: false,
     };
     const pending = outlineDraftReducer(initialOutlineDraftState, {
       type: "enqueue",
@@ -166,41 +133,34 @@ describe("outline draft state", () => {
     const failed = outlineDraftReducer(pending, { type: "fail-merge", id: "merge-1" });
     expect(failed.pendingOperations).toEqual([]);
     expect(failed.buffers.has("block-1")).toBe(false);
-    expect(failed.buffers.has("block-1")).toBe(false);
   });
 
-  it("remaps a merge queued behind a temporary source", () => {
-    const creation = {
-      kind: "insert" as const,
-      id: "pending-1",
-      tempId: "pending-1",
-      anchorId: "block-1",
-      mode: "sibling" as const,
-      created: { markdown: "tail", pageReferences: [] },
-      dispatched: true,
-      deferred: [],
-    };
+  it("renames a merge queued behind a provisional source", () => {
     let state = outlineDraftReducer(initialOutlineDraftState, {
       type: "enqueue",
-      operation: creation,
+      operation: {
+        kind: "insert",
+        blockId: "provisional:1",
+        anchorId: "block-1",
+        mode: "sibling",
+        created: { markdown: "", pageReferences: [] },
+      },
     });
     state = outlineDraftReducer(state, {
       type: "enqueue",
       operation: {
         kind: "merge",
         id: "merge-1",
-        sourceId: "pending-1",
+        sourceId: "provisional:1",
         targetId: "block-1",
-        merged: { markdown: "headtail", pageReferences: [] },
+        merged: { markdown: "head", pageReferences: [] },
         joinCaret: 4,
-        dispatched: false,
       },
     });
     state = outlineDraftReducer(state, {
-      type: "adopt",
-      tempId: "pending-1",
+      type: "created",
+      reservation: "provisional:1",
       blockId: "block-2",
-      typed: "tail",
     });
 
     expect(state.pendingOperations).toEqual([

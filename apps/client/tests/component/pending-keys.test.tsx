@@ -1,4 +1,4 @@
-// Keys pressed on a line still being created wait for it instead of vanishing.
+// Keys pressed on a line still being created act on it once it exists.
 
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -22,18 +22,16 @@ async function holdCreation(keys: string) {
   const user = userEvent.setup();
   await user.click(source);
   source.setSelectionRange(3, 3);
+  // The core holds the line's creation while the keys arrive.
   let release!: () => void;
   const held = new Promise<void>((resolve) => (release = resolve));
-  let created: Promise<unknown> = Promise.resolve();
-  const executePrepared = harness.session.executePrepared.bind(harness.session);
-  harness.session.executePrepared = ((...args: Parameters<typeof executePrepared>) => {
-    created = held.then(() => executePrepared(...args));
-    return created;
-  }) as typeof executePrepared;
+  harness.port.beforeExecute = async (command) => {
+    if (command.type !== "split_block" && command.type !== "insert_block") return;
+    harness.port.beforeExecute = null;
+    await held;
+  };
   await user.keyboard(`{Enter}${keys}`);
   release();
-  // The line exists before the deferred keys replay.
-  await created;
   return () => findPage(harness.session.getState().snapshot, "home")?.blocks.map((b) => b.markdown);
 }
 

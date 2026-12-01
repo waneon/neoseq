@@ -185,7 +185,7 @@ describe("canonical session publication", () => {
       .catch((error: unknown) => error);
     const prepare = vi.fn(() => {
       expect(markdown()).toBe("Xabc");
-      expect(session.getState().lastChange).toBeNull();
+      expect(session.getState().publication?.changes ?? null).toBeNull();
       return {
         type: "splice_block_content" as const,
         owner: OWNER,
@@ -233,7 +233,7 @@ describe("canonical session publication", () => {
     expect(frame.canonicalRevision).toBe(before + 1);
     expect(frame.canonicalRevision).toBe(session.getState().canonicalRevision);
     expect(frame.result).toMatchObject({ kind: "ask", value: true });
-    expect(session.getState().lastChange).toBeNull();
+    expect(session.getState().publication?.changes ?? null).toBeNull();
     await session.close();
   });
 
@@ -267,7 +267,7 @@ describe("canonical session publication", () => {
       });
 
       expect(markdown()).toBe("Xabc!");
-      expect(session.getState().lastChange).toBeNull();
+      expect(session.getState().publication?.changes ?? null).toBeNull();
       await session.close();
     },
   );

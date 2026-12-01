@@ -144,11 +144,11 @@ export function HistoryProvider({
       const result = await session.execute({ type: direction });
       const effect = result.history_effect;
       if (!effect || effect.scope === "graph" || !effect.reveal) return result;
-      const change = session.getState().lastChange;
+      const publication = session.getState().publication;
       const target = effect.reveal;
       const mapping =
-        target.kind === "block" && change?.commandId === result.command_id
-          ? change.changes.blocks.find(
+        target.kind === "block" && publication?.commandId === result.command_id
+          ? publication.changes?.blocks.find(
               (update) =>
                 update.block_id === target.id &&
                 outlineOwnerKey(update.owner) === outlineOwnerKey(target.owner),

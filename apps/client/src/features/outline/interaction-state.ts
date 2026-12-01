@@ -31,7 +31,8 @@ export type OverlayAction =
   | { type: "close"; kind?: OutlineOverlay["kind"] }
   | { type: "set-completion"; overlay: BlockCompletion | null }
   | { type: "activate"; kind: "slash" | "hash" | "page"; index: number }
-  | { type: "replace-pending-block"; pendingId: string; blockId: string };
+  /** A block known by its reservation was created: whatever is open on it follows. */
+  | { type: "rename-block"; from: string; to: string };
 
 export function overlayReducer(state: OutlineOverlay, action: OverlayAction): OutlineOverlay {
   switch (action.type) {
@@ -48,18 +49,28 @@ export function overlayReducer(state: OutlineOverlay, action: OverlayAction): Ou
       return state.kind === "slash" || state.kind === "hash" || state.kind === "page"
         ? blockCompletionReducer(state, action)
         : state;
-    case "replace-pending-block":
-      if (
-        (state.kind !== "slash" && state.kind !== "hash" && state.kind !== "page") ||
-        state.request.blockId !== action.pendingId
-      ) {
-        return state;
+    case "rename-block":
+      switch (state.kind) {
+        case "slash":
+        case "hash":
+        case "page":
+          return state.request.blockId === action.from
+            ? blockCompletionReducer(state, {
+                type: "replace-block",
+                from: action.from,
+                to: action.to,
+              })
+            : state;
+        case "property":
+        case "tag":
+          return state.request.blockId === action.from
+            ? ({ ...state, request: { ...state.request, blockId: action.to } } as OutlineOverlay)
+            : state;
+        case "menu":
+          return state.blockId === action.from ? { ...state, blockId: action.to } : state;
+        default:
+          return state;
       }
-      return blockCompletionReducer(state, {
-        type: "replace-block",
-        from: action.pendingId,
-        to: action.blockId,
-      });
   }
 }
 

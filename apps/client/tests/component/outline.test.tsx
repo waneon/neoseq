@@ -47,14 +47,20 @@ async function settleFrame(): Promise<void> {
 }
 
 function waitForPendingRowsToSettle(): Promise<void> {
-  if (!document.querySelector('[data-block-id^="pending-"]')) return Promise.resolve();
+  if (!document.querySelector('[data-block-id^="provisional:"]')) return Promise.resolve();
   return new Promise((resolve) => {
     const observer = new MutationObserver(() => {
-      if (document.querySelector('[data-block-id^="pending-"]')) return;
+      if (document.querySelector('[data-block-id^="provisional:"]')) return;
       observer.disconnect();
       resolve();
     });
-    observer.observe(document.body, { childList: true, subtree: true });
+    // A created row keeps its element and changes only the id it carries.
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["data-block-id"],
+    });
   });
 }
 
@@ -1042,7 +1048,7 @@ describe("outliner keyboard commands", () => {
         await session.executePrepared(() => null);
       });
       await waitFor(() => {
-        expect(document.querySelector('[data-block-id^="pending-"]')).toBeNull();
+        expect(document.querySelector('[data-block-id^="provisional:"]')).toBeNull();
         expect(document.activeElement).toHaveValue(`X${tail}`);
       });
       expect(session.getState().save.kind).toBe("unsaved");
@@ -1113,7 +1119,7 @@ describe("outliner keyboard commands", () => {
       expect(
         findPage(session.getState().snapshot, "home")?.blocks.map((block) => block.markdown),
       ).toEqual([initial.slice(0, 2), `${input}${tail}`]);
-      expect(document.querySelector('[data-block-id^="pending-"]')).toBeNull();
+      expect(document.querySelector('[data-block-id^="provisional:"]')).toBeNull();
       expect(document.activeElement).toHaveValue(`${input}${tail}`);
     },
   );
@@ -1203,7 +1209,7 @@ describe("outliner keyboard commands", () => {
         });
       }
       expect(creations).toBe(2);
-      expect(document.querySelector('[data-block-id^="pending-"]')).toBeNull();
+      expect(document.querySelector('[data-block-id^="provisional:"]')).toBeNull();
       expect(document.activeElement).toHaveValue("Y");
       expect(
         findPage(session.getState().snapshot, "home")?.blocks.map((block) => block.markdown),
@@ -1246,7 +1252,7 @@ describe("outliner keyboard commands", () => {
       release();
       await session.executePrepared(() => null);
     });
-    expect(document.querySelector('[data-block-id^="pending-"]')).toBeNull();
+    expect(document.querySelector('[data-block-id^="provisional:"]')).toBeNull();
     expect(screen.getByTestId(menu)).toBeInTheDocument();
     expect(document.activeElement).toHaveValue(token);
     await user.keyboard("{Enter}");

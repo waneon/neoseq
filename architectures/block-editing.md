@@ -89,8 +89,8 @@ from a subsequently requested control.
 The outline keeps persistence drafts distinct from pending structural projections.
 In particular, splitting a dirty block retains the complete draft long enough to
 serialize the canonical write, while one pending operation projects its source and
-created halves together. Acknowledgement replaces only the temporary identity; it
-does not introduce a second content transition. Semantic reference spans split and
+created halves together. Publication of the created block replaces only the
+provisional identity; it does not introduce a second content transition. Semantic reference spans split and
 rebase with their half of the projection.
 
 Deleting a block boundary uses the same separation. The pending merge projects one

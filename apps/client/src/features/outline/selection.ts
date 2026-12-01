@@ -7,6 +7,7 @@
 // row it is over now covers everything in between whether it is mounted or not.
 
 import type { OutlineRow } from "../../entities/outline";
+import { isProvisional } from "../../core-port/provisional";
 
 /**
  * The rows whose subtrees move. A row nested inside another selected row is a
@@ -157,4 +158,93 @@ function lastSibling(
     if (rows[cursor].depth === depth && !mask[cursor]) return rows[cursor].block.id;
   }
   return null;
+}
+
+export function sameIds(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+  if (left.size !== right.size) return false;
+  for (const id of left) if (!right.has(id)) return false;
+  return true;
+}
+
+/** Block ids in the inclusive row range, without rows whose block is still being created. */
+export function selectableIds(rows: readonly OutlineRow[], from: number, to: number): Set<string> {
+  const ids = coveredIds(rows, idsInRange(rows, from, to));
+  for (const id of [...ids]) {
+    if (isProvisional(id)) ids.delete(id);
+  }
+  return ids;
+}
+
+/**
+ * Moves between visually distinct structural selections. Descendants already
+ * covered by a selected ancestor are passengers, not extra Vim line units.
+ */
+export function stepVisualLineIndex(
+  rows: readonly OutlineRow[],
+  anchor: number,
+  from: number,
+  direction: -1 | 1,
+  count: number,
+): number {
+  let index = from;
+  let remaining = Math.max(0, count);
+  while (remaining > 0) {
+    const candidate = nextVisualLineIndex(rows, anchor, index, direction);
+    if (candidate === index) break;
+    index = candidate;
+    remaining -= 1;
+  }
+  return index;
+}
+
+function nextVisualLineIndex(
+  rows: readonly OutlineRow[],
+  anchor: number,
+  from: number,
+  direction: -1 | 1,
+): number {
+  const movingTowardAnchor = direction === 1 ? from < anchor : from > anchor;
+
+  if (direction === 1 && !movingTowardAnchor) {
+    const mask = coveredMask(rows, selectableIds(rows, anchor, from));
+    let candidate = from + 1;
+    while (
+      candidate < rows.length &&
+      (mask[candidate] || isProvisional(rows[candidate].block.id))
+    ) {
+      candidate += 1;
+    }
+    return candidate < rows.length ? candidate : from;
+  }
+
+  if (direction === -1 && movingTowardAnchor) {
+    const roots = selectionRoots(rows, selectableIds(rows, anchor, from));
+    for (let cursor = roots.length - 1; cursor >= 0; cursor -= 1) {
+      const candidate = rows.findIndex((row) => row.block.id === roots[cursor].block.id);
+      if (candidate < from) return candidate;
+    }
+    return from;
+  }
+
+  let candidate = from + direction;
+  while (candidate >= 0 && candidate < rows.length && isProvisional(rows[candidate].block.id)) {
+    candidate += direction;
+  }
+  return candidate >= 0 && candidate < rows.length ? candidate : from;
+}
+
+export function edgeVisualLineIndex(
+  rows: readonly OutlineRow[],
+  anchor: number,
+  edge: "first" | "last",
+): number {
+  const direction = edge === "first" ? 1 : -1;
+  let boundary = edge === "first" ? 0 : rows.length - 1;
+  while (boundary >= 0 && boundary < rows.length && isProvisional(rows[boundary].block.id)) {
+    boundary += direction;
+  }
+  boundary = Math.max(0, Math.min(rows.length - 1, boundary));
+  const roots = selectionRoots(rows, selectableIds(rows, anchor, boundary));
+  const target = edge === "first" ? roots[0] : roots[roots.length - 1];
+  return target ? rows.findIndex((row) => row.block.id === target.block.id) : anchor;
 }

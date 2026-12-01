@@ -45,6 +45,7 @@ import {
   sameContent,
 } from "../features/blocks/editor/content-buffer";
 import { acquireLease, type Lease, type LeaseMode } from "./lease";
+import { ProvisionalBlockMissing, ProvisionalBlocks } from "./provisional";
 import { LOCAL_REPOSITORY_ID } from "../features/repositories/directory";
 import { randomUUID } from "@/lib/crypto";
 
@@ -83,11 +84,22 @@ export interface SessionState {
   /** Increments only when canonical graph data may have changed. */
   canonicalRevision: number;
   /** The last canonical publication; hydration and status updates do not replace it. */
-  lastChange: { commandId: string | null; changes: GraphChanges } | null;
+  publication: Publication | null;
   hydratedOutlines: ReadonlySet<string>;
   sync: RemoteSyncState;
   live: LiveState;
   presence: ReadonlyMap<string, PeerPresence>;
+}
+
+/**
+ * One canonical change as the core described it. `changes` is null when the
+ * client cannot relate it to the state it last saw (a missed event or a full
+ * re-read), so editors must diff instead of following mappings.
+ */
+export interface Publication {
+  origin: "local" | "remote";
+  commandId: string | null;
+  changes: GraphChanges | null;
 }
 
 /** An answer and the exact session state against which its request ran. */
@@ -147,6 +159,9 @@ export class GraphSession {
   private listeners = new Set<() => void>();
   private syncAgent: SyncAgent | null = null;
   private readonly sessionId = `neoseq-client:${tabId()}:${randomUUID()}`;
+  private readonly provisional = new ProvisionalBlocks();
+  /** Reservations whose blocks the next published snapshot first contains. */
+  private unannounced: string[] = [];
   private readonly unsavedSources = new Set<() => UnsavedEdit[]>();
   private unsavedKept = false;
   private unsavedRestored = false;
@@ -170,7 +185,7 @@ export class GraphSession {
       error: null,
       revision: 0,
       canonicalRevision: 0,
-      lastChange: null,
+      publication: null,
       hydratedOutlines: new Set(),
       sync: remote ? { kind: "pending", count: 0 } : { kind: "local" },
       live: remote ? "connecting" : "local",
@@ -337,18 +352,59 @@ export class GraphSession {
   /**
    * Executes a domain command. Commands are serialized; the returned promise
    * resolves after the authoritative summary/outline state has been reconciled.
+   * `creates` names the provisional id the block this command creates answers to.
    */
-  execute(command: Command): Promise<CommandResult> {
-    return this.enqueue(() => this.executeNow(command));
+  execute(command: Command, creates?: string): Promise<CommandResult> {
+    return this.enqueue(() => this.executeNow(command, creates));
   }
 
   /** Lowers an ephemeral edit only after earlier canonical changes are published. */
-  executePrepared(prepare: () => Command | null): Promise<CommandResult | null> {
+  executePrepared(prepare: () => Command | null, creates?: string): Promise<CommandResult | null> {
     return this.enqueue(async () => {
       await this.ensureCurrent();
-      const command = prepare();
-      return command ? this.executeNow(command) : null;
+      let command: Command | null;
+      try {
+        command = prepare();
+      } catch (error) {
+        if (creates) this.provisional.settle(creates, null);
+        throw error;
+      }
+      if (command) return this.executeNow(command, creates);
+      if (creates) this.provisional.settle(creates, null);
+      return null;
     });
+  }
+
+  /**
+   * Reserves an id for a block a command queued after this call will create.
+   * Commands may name it at once; each is sent with the created id in its place.
+   */
+  reserveBlock(): string {
+    return this.provisional.reserve();
+  }
+
+  /** The created id behind a provisional one, `undefined` while it is pending,
+   * `null` when creation failed. Any other id is returned unchanged. */
+  blockId(id: string): string | null | undefined {
+    return this.provisional.peek(id);
+  }
+
+  /** Settles with the created id behind a provisional one, or null on failure. */
+  whenBlockCreated(id: string): Promise<string | null> {
+    return this.provisional.whenSettled(id);
+  }
+
+  /** The reservation a created block answers to, so views can keep its identity. */
+  reservationOf(blockId: string): string | undefined {
+    return this.provisional.reservationOf(blockId);
+  }
+
+  /**
+   * Called inside the notification that first publishes a reserved block, so a
+   * view can move its own state to the created id in the same render.
+   */
+  onBlockCreated(listener: (reservation: string, created: string) => void): () => void {
+    return this.provisional.onCreated(listener);
   }
 
   async refreshCapabilities(): Promise<void> {
@@ -502,7 +558,31 @@ export class GraphSession {
     void this.syncAgent?.publishPresence(presence);
   }
 
-  private async executeNow(command: Command): Promise<CommandResult> {
+  private async executeNow(command: Command, creates?: string): Promise<CommandResult> {
+    try {
+      return await this.sendCommand(this.resolveProvisional(command), creates);
+    } finally {
+      // A command that never applied created nothing.
+      if (creates && this.provisional.peek(creates) === undefined) {
+        this.provisional.settle(creates, null);
+      }
+    }
+  }
+
+  private resolveProvisional(command: Command): Command {
+    try {
+      return this.provisional.resolveCommand(command);
+    } catch (error) {
+      if (!(error instanceof ProvisionalBlockMissing)) throw error;
+      throw new CorePortFailure({
+        code: "target_missing",
+        message: error.message,
+        retryable: false,
+      });
+    }
+  }
+
+  private async sendCommand(command: Command, creates?: string): Promise<CommandResult> {
     await this.ensureCurrent();
     if (this.state.status !== "ready") {
       const error = new CorePortFailure({
@@ -544,7 +624,14 @@ export class GraphSession {
           : { kind: "unsaved", ...status.error };
       applied = result;
       appliedSave = save;
-      await this.publishChanges(response.changes, save, result.command_id);
+      if (creates) {
+        this.provisional.settle(creates, result.created_block);
+        this.unannounced.push(creates);
+      }
+      await this.publishChanges(response.changes, save, {
+        origin: "local",
+        commandId: result.command_id,
+      });
       // Application and durability are independent outcomes. Structural hosts
       // must acknowledge created identities even while exact bytes await retry.
       // The editor adopts canonical identities at local completion. Transport
@@ -564,15 +651,16 @@ export class GraphSession {
   private async publishChanges(
     changes: GraphChanges,
     save: SaveState,
-    commandId: string | null,
+    publication: Omit<Publication, "changes">,
   ): Promise<void> {
-    if (changes.kind === "content" && (await this.consumeLocalEvents())) {
+    const continuous = await this.consumeEvents(publication.origin);
+    if (changes.kind === "content" && continuous) {
       this.patch({
         snapshot: applyContentUpdates(this.state.snapshot, changes.blocks),
         save,
         revision: this.state.revision + 1,
         canonicalRevision: this.state.canonicalRevision + 1,
-        lastChange: { commandId, changes },
+        publication: { ...publication, changes },
       });
       return;
     }
@@ -581,13 +669,10 @@ export class GraphSession {
         ? { kind: "outlines", owners: changes.outlines, summary: changes.summary }
         : { kind: "all-hydrated-outlines" };
     // A missed event invalidates the mapping from the client's old baseline.
-    // Refresh publications arrive through the serialized import/command path.
-    await this.reconcile(
-      save,
-      scope,
-      true,
-      changes.kind === "content" ? null : { commandId, changes },
-    );
+    await this.reconcile(save, scope, true, {
+      ...publication,
+      changes: continuous ? changes : null,
+    });
   }
 
   private async retryNow(): Promise<void> {
@@ -618,7 +703,10 @@ export class GraphSession {
       const importRemote = this.port.importRemote;
       if (!importRemote) throw new Error("remote import is unavailable");
       const receipt = await importRemote.call(this.port, this.handle, bytes);
-      await this.publishChanges(receipt.changes, this.state.save, null);
+      await this.publishChanges(receipt.changes, this.state.save, {
+        origin: "remote",
+        commandId: null,
+      });
       this.announceSaved();
     });
   }
@@ -640,7 +728,11 @@ export class GraphSession {
         historyEpoch,
         serverVersionVector,
       );
-      await this.reconcile(this.state.save, { kind: "all-hydrated-outlines" }, true);
+      await this.reconcile(this.state.save, { kind: "all-hydrated-outlines" }, true, {
+        origin: "remote",
+        commandId: null,
+        changes: null,
+      });
       this.patch(accessFor(this.remoteReadonly(), this.lease?.mode ?? "readonly"));
       this.announceSaved();
       this.restoreUnsaved();
@@ -746,12 +838,12 @@ export class GraphSession {
     save: SaveState,
     scope: ReconcileScope = { kind: "summary" },
     canonicalChanged = false,
-    lastChange: SessionState["lastChange"] = null,
+    publication: Publication | null = null,
   ): Promise<void> {
     if (this.needsReconcile) {
       scope = { kind: "all-hydrated-outlines" };
       canonicalChanged = true;
-      lastChange = null;
+      publication = publication && { ...publication, changes: null };
     }
     this.needsReconcile = true;
     try {
@@ -798,18 +890,23 @@ export class GraphSession {
       canonicalRevision: canonicalChanged
         ? this.state.canonicalRevision + 1
         : this.state.canonicalRevision,
-      lastChange: canonicalChanged ? lastChange : this.state.lastChange,
+      publication: canonicalChanged ? publication : this.state.publication,
     });
   }
 
-  /** Advances only over local acknowledgements; remote impact needs a re-read. */
-  private async consumeLocalEvents(): Promise<boolean> {
+  /**
+   * Advances the event cursor over the publication being made. False when the
+   * events since the last publication include anything this one does not
+   * account for (a reported gap, or a change from the other origin), so its
+   * mappings no longer start from the client's state.
+   */
+  private async consumeEvents(origin: Publication["origin"]): Promise<boolean> {
     try {
       const batch = await this.port.subscribe({
         graph_handle: this.handle,
         after_cursor: this.cursor,
       });
-      if (batch.resync_required || batch.events.some((event) => event.source === "remote")) {
+      if (batch.resync_required || batch.events.some((event) => event.source !== origin)) {
         return false;
       }
       this.cursor = batch.next_cursor;
@@ -821,6 +918,11 @@ export class GraphSession {
 
   private patch(partial: Partial<SessionState>): void {
     this.state = { ...this.state, ...partial };
+    // A created block is announced in the very notification that first shows
+    // it, so no observer sees the block without knowing what it replaced.
+    if (partial.snapshot && this.unannounced.length) {
+      for (const id of this.unannounced.splice(0)) this.provisional.announce(id);
+    }
     for (const listener of this.listeners) listener();
   }
 }

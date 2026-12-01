@@ -36,7 +36,7 @@ test("splitting a remote block keeps one visible row per block through local com
   await owner.saved(() => input.press("Enter"));
   await owner.expectOutline(["head", "tail"]);
   await expect(owner.editors.last()).toBeFocused();
-  await expect(owner.page.locator('[data-block-id^="pending-"]')).toHaveCount(0);
+  await expect(owner.page.locator('[data-block-id^="provisional:"]')).toHaveCount(0);
   await expectSynced(owner.page);
   const counts = await owner.page.evaluate(() => {
     const capture = (window as unknown as { splitCapture: { counts: number[]; frame: number } })
