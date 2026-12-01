@@ -10,28 +10,15 @@ import {
 import { Link, NavLink, Outlet, useLocation, useNavigate, useParams } from "react-router";
 import {
   CalendarDaysIcon,
-  FileTextIcon,
-  HashIcon,
-  KeyboardIcon,
   LibraryIcon,
   PanelLeftIcon,
   SearchIcon,
-  SettingsIcon,
   SquarePenIcon,
-  XIcon,
 } from "lucide-react";
 import { GraphSession } from "../../core-port/session";
 import { graphConnection, graphName, subscribeGraphDirectory } from "../../core-port/directory";
-import {
-  findTag,
-  isDeleted,
-  pageKind,
-  pageTitle,
-  sameHeaders,
-  type TagSnapshot,
-} from "../../core-port/snapshot";
+import { findTag, isDeleted, pageKind, pageTitle, sameHeaders } from "../../core-port/snapshot";
 import { favourites } from "../../entities/favourites";
-import { TagMark } from "../tags/TagIdentity";
 import { Button, buttonClass } from "@/ui/shadcn/button";
 import { graphPath } from "../graphs/routing";
 import { DocumentNameConflicts } from "./DocumentNameConflicts";
@@ -55,8 +42,6 @@ import { DocumentChromeSlot } from "./document-chrome";
 import { useRecentVisits, useVisitRecorder } from "./recent";
 import { randomUUID } from "@/lib/crypto";
 import { BrowserHistory } from "./BrowserHistory";
-import { FavouriteRail } from "./FavouriteRail";
-import { GraphSwitcher } from "./GraphSwitcher";
 import { HistoryControls } from "./HistoryControls";
 import { SessionCollaborationStatus, SessionSaveStatus } from "./SessionStatus";
 import { ShellLoading } from "./ShellLoading";
@@ -68,13 +53,10 @@ import { useGraphSession } from "./use-graph-session";
 import { usePaletteSources } from "./use-palette-sources";
 import { useSessionNotices } from "./use-session-notices";
 import { useSettingsRoute } from "./use-settings-route";
+import { ShellRail, type RecentEntry } from "./ShellRail";
 import { READONLY_COPY } from "./readonly-copy";
 
 const RAIL_KEY = "neoseq.rail";
-
-type RecentEntry =
-  | { kind: "page"; id: string; name: string }
-  | { kind: "tag"; id: string; name: string; tag: TagSnapshot };
 
 type ShellOverlay = "palette" | "shortcuts" | "members" | null;
 
@@ -368,182 +350,28 @@ function ShellBody({
             onClick={onToggleSidebar}
           />
         )}
-        <nav
-          id="graph-navigation"
-          className="shell-sidebar"
-          ref={sidebarRef}
-          data-open={sidebarOpen}
-          aria-label={message("shell.graphNavigation")}
-          data-testid="sidebar"
-          onClick={(event) => {
-            if (
-              event.button !== 0 ||
-              event.metaKey ||
-              event.ctrlKey ||
-              event.altKey ||
-              event.shiftKey
-            )
-              return;
-            const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
-            if (!(link instanceof HTMLAnchorElement) || !event.currentTarget.contains(link)) return;
-            if (link.target && link.target !== "_self") return;
-            // Activating a rail link is navigation even when it names the
-            // current route. Settings/search buttons retain their invoker.
-            onCloseSidebar();
-          }}
-        >
-          <div className="rail-head">
-            <GraphSwitcher
-              repositoryId={repositoryId}
-              graphId={graphId}
-              name={name}
-              remote={remote !== null}
-              canManageMembers={remote?.role === "owner"}
-              onManageMembers={() => setOverlay("members")}
-              onExit={onExit}
-            />
-            <Button
-              size="icon"
-              className="rail-collapse"
-              aria-label={message("commands.label.hideSidebar")}
-              aria-keyshortcuts={formatBinding(bindings.sidebar)}
-              onClick={toggleRail}
-            >
-              <PanelLeftIcon aria-hidden />
-            </Button>
-            <Button
-              size="icon"
-              className="drawer-close"
-              aria-label={message("shell.closeMenu")}
-              onClick={onCloseSidebar}
-            >
-              <XIcon aria-hidden />
-            </Button>
-          </div>
-          <div className="rail-actions">
-            <button
-              className="rail-action"
-              onClick={() => setOverlay("palette")}
-              aria-label={message("commands.searchLabel")}
-              aria-keyshortcuts={formatBinding(bindings.palette)}
-              data-testid="open-palette"
-            >
-              <SearchIcon aria-hidden />
-              <span className="nav-label">{message("shell.search")}</span>
-              <Shortcut binding={bindings.palette} plain />
-            </button>
-            <button
-              className="rail-action"
-              disabled={readonly}
-              onClick={() => void createPage()}
-              data-testid="new-page"
-            >
-              <SquarePenIcon aria-hidden />
-              <span className="nav-label">{message("shell.newPage")}</span>
-            </button>
-          </div>
-          <div className="rail-navigation">
-            <div className="shell-nav">
-              <NavLink className="shell-nav-item" to={graphPath(repositoryId, graphId, "journal")}>
-                <CalendarDaysIcon aria-hidden />
-                <span className="nav-label">{message("shell.journal")}</span>
-              </NavLink>
-              <NavLink
-                className="shell-nav-item"
-                to={graphPath(repositoryId, graphId, "pages")}
-                end
-                data-testid="nav-pages"
-              >
-                <FileTextIcon aria-hidden />
-                <span className="nav-label">{message("shell.pages")}</span>
-                <span className="nav-count" aria-hidden>
-                  {pages.length}
-                </span>
-              </NavLink>
-              <NavLink
-                className="shell-nav-item"
-                to={graphPath(repositoryId, graphId, "tags")}
-                end
-                data-testid="nav-tags"
-              >
-                <HashIcon aria-hidden />
-                <span className="nav-label">{message("shell.tags")}</span>
-                <span className="nav-count" aria-hidden>
-                  {tags.length}
-                </span>
-              </NavLink>
-            </div>
-            {/* An empty section is a heading with nothing under it; it is absent. */}
-            {starred.length > 0 && (
-              <section className="rail-section" aria-labelledby="rail-favourites">
-                <h2 id="rail-favourites">{message("shell.favourites")}</h2>
-                <FavouriteRail
-                  repositoryId={repositoryId}
-                  graphId={graphId}
-                  starred={starred}
-                  readonly={readonly}
-                  session={session}
-                  notify={notify}
-                  message={message}
-                />
-              </section>
-            )}
-            {recent.length > 0 && (
-              <section className="rail-section" aria-labelledby="rail-recent">
-                <h2 id="rail-recent">{message("shell.recent")}</h2>
-                <div className="shell-nav" data-testid="recent-list">
-                  {recent.map((entry) => (
-                    <NavLink
-                      key={entry.id}
-                      className="shell-nav-item"
-                      to={graphPath(
-                        repositoryId,
-                        graphId,
-                        `${entry.kind === "page" ? "p" : "t"}/${entry.id}`,
-                      )}
-                      title={entry.name}
-                    >
-                      {entry.kind === "page" ? (
-                        <FileTextIcon aria-hidden />
-                      ) : (
-                        <TagMark tag={entry.tag} />
-                      )}
-                      <span className="nav-label">{entry.name}</span>
-                    </NavLink>
-                  ))}
-                </div>
-              </section>
-            )}
-          </div>
-          <div className="rail-footer">
-            <button
-              className="shell-nav-item"
-              onClick={() => openSettings()}
-              aria-keyshortcuts={formatBinding(bindings.settings)}
-              data-testid="open-settings"
-            >
-              <SettingsIcon aria-hidden />
-              <span className="nav-label">{message("shell.settings")}</span>
-            </button>
-            <Tooltip>
-              <TooltipTrigger>
-                <Button
-                  size="icon"
-                  className="rail-help"
-                  aria-label={message("commands.label.keyboardShortcuts")}
-                  aria-keyshortcuts={formatBinding(bindings.shortcuts)}
-                  onClick={() => setOverlay("shortcuts")}
-                >
-                  <KeyboardIcon aria-hidden />
-                </Button>
-              </TooltipTrigger>
-              <TooltipContent>
-                {message("commands.label.keyboardShortcuts")}
-                <Shortcut binding={bindings.shortcuts} plain />
-              </TooltipContent>
-            </Tooltip>
-          </div>
-        </nav>
+        <ShellRail
+          railRef={sidebarRef}
+          open={sidebarOpen}
+          onClose={onCloseSidebar}
+          repositoryId={repositoryId}
+          graphId={graphId}
+          name={name}
+          remote={remote}
+          readonly={readonly}
+          pageCount={pages.length}
+          tagCount={tags.length}
+          starred={starred}
+          recent={recent}
+          session={session}
+          onToggleRail={toggleRail}
+          onSearch={openPalette}
+          onCreatePage={() => void createPage()}
+          onManageMembers={() => setOverlay("members")}
+          onShortcuts={openShortcuts}
+          onSettings={() => openSettings()}
+          onExit={onExit}
+        />
         <main className="shell-main" inert={sidebarOpen || undefined}>
           <header className="shell-topbar" data-titled={scrolledTitle !== null || undefined}>
             <div className="topbar-start">
