@@ -4,7 +4,7 @@ use crate::{
 use serde::{Deserialize, Deserializer, Serialize, de};
 use thiserror::Error;
 
-pub const REGISTRY_VERSION: u32 = 9;
+pub const REGISTRY_VERSION: u32 = 10;
 pub const QUERY_PROPERTY_KEY: &str = "builtin.query";
 pub const QUERY_DOCUMENT_SCHEMA: &str = "neoseq.query";
 /// Public query-document shape version. Current storage writers encode query
@@ -69,11 +69,38 @@ pub enum PropertyCopyPolicy {
 
 /// A property's semantic order. Display labels and picker placement are client
 /// concerns; this contract says when the declared choices themselves are an
-/// ordered domain.
+/// ordered domain, and where a subject without a value sorts in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PropertyOrdering {
-    ChoiceOrder,
+    ChoiceOrder {
+        #[serde(skip_serializing_if = "MissingRank::is_last")]
+        missing: MissingRank,
+    },
+}
+
+/// Where a subject without a value sorts in an ordered domain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MissingRank {
+    /// Outside the domain: after every value in either direction.
+    Last,
+    /// Inside the domain, below its lowest value: no priority is weaker than low.
+    Lowest,
+}
+
+impl MissingRank {
+    pub fn is_last(&self) -> bool {
+        matches!(self, Self::Last)
+    }
+}
+
+/// A date that is one half of a moment: its time of day lives under `time`, and
+/// the task status under `status` decides whether it still has urgency.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct MomentSpec {
+    pub time: &'static str,
+    pub status: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -547,6 +574,7 @@ impl IntoIterator for PropertyBag {
 pub struct PropertySpec {
     pub shape: PropertyShape,
     pub ordering: Option<PropertyOrdering>,
+    pub moment: Option<MomentSpec>,
     pub placements: &'static [PropertyPlacement],
     pub copy: PropertyCopyPolicy,
 }
@@ -609,6 +637,7 @@ pub const REGISTRY: &[(&str, PropertySpec)] = &[
                 version: QUERY_DOCUMENT_VERSION,
             })),
             ordering: None,
+            moment: None,
             placements: USER_PAGE_BLOCK_TAG,
             copy: PropertyCopyPolicy::Portable,
         },
@@ -622,6 +651,7 @@ pub const REGISTRY: &[(&str, PropertySpec)] = &[
         PropertySpec {
             shape: PropertyShape::Single(PropertyValueSpec::Checkbox),
             ordering: None,
+            moment: None,
             placements: USER_PAGE_TAG,
             copy: PropertyCopyPolicy::Portable,
         },
@@ -636,6 +666,7 @@ pub const REGISTRY: &[(&str, PropertySpec)] = &[
         PropertySpec {
             shape: PropertyShape::Single(PropertyValueSpec::Number),
             ordering: None,
+            moment: None,
             placements: USER_PAGE_TAG,
             copy: PropertyCopyPolicy::Portable,
         },
@@ -645,6 +676,7 @@ pub const REGISTRY: &[(&str, PropertySpec)] = &[
         PropertySpec {
             shape: PropertyShape::Single(PropertyValueSpec::String(StringSpec::Any)),
             ordering: None,
+            moment: None,
             placements: USER_TAG,
             copy: PropertyCopyPolicy::Portable,
         },
@@ -654,6 +686,7 @@ pub const REGISTRY: &[(&str, PropertySpec)] = &[
         PropertySpec {
             shape: PropertyShape::Single(PropertyValueSpec::Number),
             ordering: None,
+            moment: None,
             placements: USER_TAG,
             copy: PropertyCopyPolicy::Portable,
         },
@@ -665,6 +698,7 @@ pub const REGISTRY: &[(&str, PropertySpec)] = &[
                 TAG_COLORS,
             ))),
             ordering: None,
+            moment: None,
             placements: USER_TAG,
             copy: PropertyCopyPolicy::Portable,
         },
@@ -674,6 +708,7 @@ pub const REGISTRY: &[(&str, PropertySpec)] = &[
         PropertySpec {
             shape: PropertyShape::Single(PropertyValueSpec::String(StringSpec::Any)),
             ordering: None,
+            moment: None,
             placements: USER_TAG,
             copy: PropertyCopyPolicy::Portable,
         },
@@ -684,7 +719,10 @@ pub const REGISTRY: &[(&str, PropertySpec)] = &[
             shape: PropertyShape::Single(PropertyValueSpec::String(StringSpec::Suggested(
                 TASK_STATUSES,
             ))),
-            ordering: Some(PropertyOrdering::ChoiceOrder),
+            ordering: Some(PropertyOrdering::ChoiceOrder {
+                missing: MissingRank::Last,
+            }),
+            moment: None,
             placements: USER_PAGE_BLOCK_DEFAULT,
             copy: PropertyCopyPolicy::Portable,
         },
@@ -694,6 +732,10 @@ pub const REGISTRY: &[(&str, PropertySpec)] = &[
         PropertySpec {
             shape: PropertyShape::Single(PropertyValueSpec::Date),
             ordering: None,
+            moment: Some(MomentSpec {
+                time: "builtin.task-scheduled-time",
+                status: "builtin.task-status",
+            }),
             placements: USER_PAGE_BLOCK_DEFAULT,
             copy: PropertyCopyPolicy::Portable,
         },
@@ -703,6 +745,7 @@ pub const REGISTRY: &[(&str, PropertySpec)] = &[
         PropertySpec {
             shape: PropertyShape::Single(PropertyValueSpec::String(StringSpec::Any)),
             ordering: None,
+            moment: None,
             placements: USER_PAGE_BLOCK_DEFAULT,
             copy: PropertyCopyPolicy::Portable,
         },
@@ -712,6 +755,10 @@ pub const REGISTRY: &[(&str, PropertySpec)] = &[
         PropertySpec {
             shape: PropertyShape::Single(PropertyValueSpec::Date),
             ordering: None,
+            moment: Some(MomentSpec {
+                time: "builtin.task-deadline-time",
+                status: "builtin.task-status",
+            }),
             placements: USER_PAGE_BLOCK_DEFAULT,
             copy: PropertyCopyPolicy::Portable,
         },
@@ -721,6 +768,7 @@ pub const REGISTRY: &[(&str, PropertySpec)] = &[
         PropertySpec {
             shape: PropertyShape::Single(PropertyValueSpec::String(StringSpec::Any)),
             ordering: None,
+            moment: None,
             placements: USER_PAGE_BLOCK_DEFAULT,
             copy: PropertyCopyPolicy::Portable,
         },
@@ -730,6 +778,7 @@ pub const REGISTRY: &[(&str, PropertySpec)] = &[
         PropertySpec {
             shape: PropertyShape::Single(PropertyValueSpec::String(StringSpec::Any)),
             ordering: None,
+            moment: None,
             placements: USER_PAGE_BLOCK_DEFAULT,
             copy: PropertyCopyPolicy::Portable,
         },
@@ -740,7 +789,10 @@ pub const REGISTRY: &[(&str, PropertySpec)] = &[
             shape: PropertyShape::Single(PropertyValueSpec::String(StringSpec::Suggested(
                 TASK_PRIORITIES,
             ))),
-            ordering: Some(PropertyOrdering::ChoiceOrder),
+            ordering: Some(PropertyOrdering::ChoiceOrder {
+                missing: MissingRank::Lowest,
+            }),
+            moment: None,
             placements: USER_PAGE_BLOCK_DEFAULT,
             copy: PropertyCopyPolicy::Portable,
         },
@@ -750,6 +802,7 @@ pub const REGISTRY: &[(&str, PropertySpec)] = &[
         PropertySpec {
             shape: PropertyShape::Single(PropertyValueSpec::String(StringSpec::OneOf(PAGE_KINDS))),
             ordering: None,
+            moment: None,
             placements: CORE_PAGE,
             copy: PropertyCopyPolicy::Omit,
         },
@@ -759,6 +812,7 @@ pub const REGISTRY: &[(&str, PropertySpec)] = &[
         PropertySpec {
             shape: PropertyShape::Single(PropertyValueSpec::Date),
             ordering: None,
+            moment: None,
             placements: CORE_PAGE,
             copy: PropertyCopyPolicy::Omit,
         },
@@ -768,6 +822,7 @@ pub const REGISTRY: &[(&str, PropertySpec)] = &[
         PropertySpec {
             shape: PropertyShape::Single(PropertyValueSpec::String(StringSpec::Any)),
             ordering: None,
+            moment: None,
             placements: CORE_PAGE_BLOCK_TAG,
             copy: PropertyCopyPolicy::Regenerate,
         },
@@ -777,6 +832,7 @@ pub const REGISTRY: &[(&str, PropertySpec)] = &[
         PropertySpec {
             shape: PropertyShape::Single(PropertyValueSpec::String(StringSpec::Any)),
             ordering: None,
+            moment: None,
             placements: CORE_PAGE_BLOCK_TAG,
             copy: PropertyCopyPolicy::Regenerate,
         },
@@ -786,6 +842,7 @@ pub const REGISTRY: &[(&str, PropertySpec)] = &[
         PropertySpec {
             shape: PropertyShape::Single(PropertyValueSpec::String(StringSpec::Any)),
             ordering: None,
+            moment: None,
             placements: CORE_PAGE_TAG,
             copy: PropertyCopyPolicy::Omit,
         },
@@ -1017,22 +1074,20 @@ pub fn registry_fixture() -> serde_json::Value {
                     (target.to_owned(), serde_json::json!(placement.access))
                 })
                 .collect();
-            (
-                (*key).to_owned(),
-                match spec.ordering {
-                    Some(ordering) => serde_json::json!({
-                        "shape": spec.shape,
-                        "ordering": ordering,
-                        "placements": placements,
-                        "copy": spec.copy,
-                    }),
-                    None => serde_json::json!({
-                        "shape": spec.shape,
-                        "placements": placements,
-                        "copy": spec.copy,
-                    }),
-                },
-            )
+            ((*key).to_owned(), {
+                let mut entry = serde_json::json!({
+                    "shape": spec.shape,
+                    "placements": placements,
+                    "copy": spec.copy,
+                });
+                if let Some(ordering) = spec.ordering {
+                    entry["ordering"] = serde_json::json!(ordering);
+                }
+                if let Some(moment) = spec.moment {
+                    entry["moment"] = serde_json::json!(moment);
+                }
+                entry
+            })
         })
         .collect();
     serde_json::json!({"schema": REGISTRY_VERSION, "properties": properties})

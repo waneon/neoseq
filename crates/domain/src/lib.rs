@@ -26,12 +26,12 @@ pub use model::{
     TagSnapshot, TagSummary, TextTarget,
 };
 pub use property::{
-    Cardinality, DocumentSpec, MAX_QUERY_SOURCE_BYTES, MAX_QUERY_VIEWS, PropertyAccess,
-    PropertyBag, PropertyCopyPolicy, PropertyDocument, PropertyDocumentHeader, PropertyError,
-    PropertyField, PropertyOrdering, PropertyPlacement, PropertyShape, PropertySpec,
+    Cardinality, DocumentSpec, MAX_QUERY_SOURCE_BYTES, MAX_QUERY_VIEWS, MissingRank, MomentSpec,
+    PropertyAccess, PropertyBag, PropertyCopyPolicy, PropertyDocument, PropertyDocumentHeader,
+    PropertyError, PropertyField, PropertyOrdering, PropertyPlacement, PropertyShape, PropertySpec,
     PropertyTarget, PropertyType, PropertyValue, PropertyValueSpec, QUERY_DOCUMENT_SCHEMA,
-    QUERY_DOCUMENT_VERSION, QUERY_LANGUAGE, QUERY_PLAN_LIMIT, QUERY_PROPERTY_KEY, QueryPlan,
-    REGISTRY_VERSION, StringSpec, definition, property_copy_policy, registry_fixture,
-    validate_property, validate_property_field, validate_property_shape, validate_property_target,
-    validate_property_write,
+    QUERY_DOCUMENT_VERSION, QUERY_LANGUAGE, QUERY_PLAN_LIMIT, QUERY_PROPERTY_KEY,
+    QUERY_VIEW_SORT_LIMIT, QueryPlan, REGISTRY, REGISTRY_VERSION, StringSpec, definition,
+    property_copy_policy, registry_fixture, validate_property, validate_property_field,
+    validate_property_shape, validate_property_target, validate_property_write,
 };
