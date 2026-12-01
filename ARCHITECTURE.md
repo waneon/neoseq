@@ -73,13 +73,19 @@ persistence test boundary, not a shipped application shell.
   It has no dependency on Loro, storage, transport, or UI frameworks.
 - `graph-core` owns the causal Loro document boundary, the interactive replica
   machine, deterministic projections, transactions, local history, persistence
-  coordination, remote-update import, and events. Its server graph excludes
-  interactive history, command caches, projection, and query execution state
-  by construction.
+  coordination, remote-update import, and events. One schema layer names every
+  stored key and decodes each stored shape once; validation applies those codecs
+  strictly and projection leniently, so the server's admission and a client's
+  remote validation reach the same verdict. Commands are planned on a read-only
+  view and applied by one writer. Its server graph excludes interactive history,
+  command caches, projection, and query execution state by construction.
 - `graph-archive` owns the versioned, bounded portable container and manifest;
   it does not choose repository identity or interpret graph semantics.
 - `query` owns Loro-to-RDF projection, indexing, constrained SPARQL planning,
-  and budgeted read-only execution. It cannot mutate canonical state.
+  and budgeted read-only execution. It is the one owner of query semantics: how
+  a field is typed, which operators it admits and how its values order, which
+  it publishes to the client with a catalog of every stored property. It cannot
+  mutate canonical state.
 - `platform-web` exposes the product Wasm boundary.
 - `platform-native` supplies the headless CorePort and SQLite adapter used for
   parity and recovery verification.
@@ -90,7 +96,10 @@ persistence test boundary, not a shipped application shell.
   editor. Mobile structural controls reuse that editor's semantic actions and
   native caret; shared visible-viewport geometry bounds the shell and its overlays.
   Presentation changes do not duplicate editor or persistence state.
-  The typed plan compiler and executable query semantics live in Rust.
+  The graph session serializes every command and resolves the provisional ids
+  surfaces give blocks they are still creating, so a view addresses a block the
+  same way before and after the core creates it. The typed plan compiler and
+  executable query semantics live in Rust; the client keeps only locale concerns.
 - `apps/dashboard` is a separately built operational Web app for server account and
   session administration. It does not load the graph core or graph data.
 - `sync-protocol` owns the versioned, size-bounded binary envelope shared by
