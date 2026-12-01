@@ -1,6 +1,6 @@
 // The answer a query surface shows: its frame, its columns, and its rows.
 
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef } from "react";
 import type { QueryResult } from "../../generated/core-port";
 import type { GraphSession, SessionState } from "../../core-port/session";
 import type {
@@ -11,7 +11,7 @@ import type {
 } from "../../core-port/snapshot";
 import { findOutline, outlineOwnerKey, sameHeaders } from "../../core-port/snapshot";
 import type { MessageFunction } from "../../i18n";
-import { useSessionSelector } from "../shell/session-context";
+import { useSession, useSessionSelector } from "../shell/session-context";
 import {
   resultViewRows,
   type CellContext,
@@ -28,31 +28,61 @@ import { inferOrderSemantics, orderRows, type SortKey } from "./ordering";
  * rows live in. Writing elsewhere leaves it alone; while `followAll` is set (its
  * conditions are open, so the builder offers the graph's names) it follows
  * every change.
+ *
+ * What it follows is only known once the answer's rows are, later in the same
+ * render. So whenever that changes, the state is checked again against what it
+ * now follows: a document hydrated or edited in between would otherwise stay
+ * invisible until some unrelated publication arrived.
  */
 export function useAnswerSessionState() {
-  const followed = useRef<{ all: boolean; owners: readonly OutlineOwner[] }>({
-    all: true,
-    owners: [],
-  });
+  const session = useSession();
+  const followed = useRef<Followed>({ all: true, owners: [] });
+  const refollowed = useRef(false);
+  const [, recheck] = useReducer((count: number) => count + 1, 0);
   const state = useSessionSelector(
     (current) => current,
-    (left, right) =>
-      left.readonlyReason === right.readonlyReason &&
-      left.status === right.status &&
-      (left.snapshot === right.snapshot ||
-        (!followed.current.all &&
-          sameHeaders(left.snapshot, right.snapshot) &&
-          followed.current.owners.every(
-            (owner) =>
-              findOutline(left.snapshot, owner) === findOutline(right.snapshot, owner) &&
-              left.hydratedOutlines.has(outlineOwnerKey(owner)) ===
-                right.hydratedOutlines.has(outlineOwnerKey(owner)),
-          ))),
+    (left, right) => sameAnswerState(left, right, followed.current),
   );
   const follow = (all: boolean, owners: readonly OutlineOwner[]) => {
+    const previous = followed.current;
+    if (previous.all === all && sameOwners(previous.owners, owners)) return;
     followed.current = { all, owners };
+    refollowed.current = true;
   };
+  useLayoutEffect(() => {
+    if (!refollowed.current) return;
+    refollowed.current = false;
+    if (!sameAnswerState(state, session.getState(), followed.current)) recheck();
+  });
   return { state, follow };
+}
+
+interface Followed {
+  all: boolean;
+  owners: readonly OutlineOwner[];
+}
+
+function sameAnswerState(left: SessionState, right: SessionState, followed: Followed): boolean {
+  return (
+    left.readonlyReason === right.readonlyReason &&
+    left.status === right.status &&
+    (left.snapshot === right.snapshot ||
+      (!followed.all &&
+        sameHeaders(left.snapshot, right.snapshot) &&
+        followed.owners.every(
+          (owner) =>
+            findOutline(left.snapshot, owner) === findOutline(right.snapshot, owner) &&
+            left.hydratedOutlines.has(outlineOwnerKey(owner)) ===
+              right.hydratedOutlines.has(outlineOwnerKey(owner)),
+        )))
+  );
+}
+
+function sameOwners(left: readonly OutlineOwner[], right: readonly OutlineOwner[]): boolean {
+  return (
+    left.length === right.length &&
+    left.every((owner, index) => outlineOwnerKey(owner) === outlineOwnerKey(right[index]))
+  );
 }
 
 /**
