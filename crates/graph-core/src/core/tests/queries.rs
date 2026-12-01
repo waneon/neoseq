@@ -634,7 +634,7 @@ fn unsupported_query_plans_recover_without_reinterpreting_their_source() {
         core.doc.commit();
         let recovered =
             GraphCore::from_snapshot(graph(), 2, &core.export_snapshot().unwrap()).unwrap();
-        let document = recovered.query_document(&owner).unwrap();
+        let document = recovered.view().query_document(&owner).unwrap();
         assert_eq!(document.views[0].definition.plan.as_ref(), Some(&plan));
         assert_eq!(document.views[0].definition.source, source);
         assert!(query::derive_plan_source(&plan).is_err());
@@ -673,7 +673,7 @@ fn authored_column_identity_does_not_expand_the_compiler_source() {
         "t3",
     )
     .unwrap();
-    let document = core.query_document(&owner).unwrap();
+    let document = core.view().query_document(&owner).unwrap();
     assert_eq!(document.views[0].definition.plan.as_ref(), Some(&plan));
     assert!(document.views[0].definition.source.len() < 1_000);
 }
@@ -724,7 +724,7 @@ fn query_conditions_disclosure_survives_reload_and_concurrent_plan_edits() {
     for owner in owners {
         let mut left = GraphCore::from_snapshot(graph(), 2, &baseline).unwrap();
         let mut right = GraphCore::from_snapshot(graph(), 3, &baseline).unwrap();
-        let mut view = right.query_document(&owner).unwrap().views.remove(0);
+        let mut view = right.view().query_document(&owner).unwrap().views.remove(0);
         assert_eq!(view.options.conditions_open, None);
 
         // Even an empty condition group can be closed explicitly, and
@@ -745,7 +745,7 @@ fn query_conditions_disclosure_survives_reload_and_concurrent_plan_edits() {
                 .unwrap();
             right =
                 GraphCore::from_snapshot(graph(), 3, &right.export_snapshot().unwrap()).unwrap();
-            let restored = right.query_document(&owner).unwrap().views.remove(0);
+            let restored = right.view().query_document(&owner).unwrap().views.remove(0);
             assert_eq!(restored.options.conditions_open, Some(open));
             assert_eq!(restored.definition.plan, Some(initial_plan.clone()));
         }
@@ -770,7 +770,12 @@ fn query_conditions_disclosure_survives_reload_and_concurrent_plan_edits() {
         for core in [&left, &right] {
             let restored =
                 GraphCore::from_snapshot(graph(), 4, &core.export_snapshot().unwrap()).unwrap();
-            let view = restored.query_document(&owner).unwrap().views.remove(0);
+            let view = restored
+                .view()
+                .query_document(&owner)
+                .unwrap()
+                .views
+                .remove(0);
             assert_eq!(view.options.conditions_open, Some(true));
             assert_eq!(view.definition.plan, Some(edited_plan.clone()));
             assert!(restored.snapshot().unwrap().quarantined.is_empty());

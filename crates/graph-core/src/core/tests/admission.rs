@@ -106,7 +106,7 @@ fn a_journal_without_its_date_is_exempt_from_names_on_every_replica() {
         let journal = ensure_journal(side, "2026-10-01");
         let properties = side.page_properties(&journal).unwrap();
         properties.delete(builtin::JOURNAL_DATE).unwrap();
-        side.require_page(&journal)
+        side.page_record(&journal)
             .unwrap()
             .map()
             .insert(record::NAME, "")
@@ -150,7 +150,7 @@ fn a_tag_must_be_named_whatever_its_page_kind() {
             &PropertyValue::String(builtin::PAGE_KIND_JOURNAL.into()),
         )
         .unwrap();
-        side.require_tag(&tag)
+        side.tag_record(&tag)
             .unwrap()
             .map()
             .insert(record::NAME, " ")

@@ -2,8 +2,9 @@
 
 use super::*;
 use crate::{
+    command::{Address, Liveness},
     core::{CoreError, GraphCore},
-    policy::{self},
+    policy,
     schema::{
         entity::{self, EntityRecord},
         keys::{builtin, node},
@@ -18,7 +19,7 @@ use loro::LoroDoc;
 
 impl GraphCore {
     pub fn page_snapshot(&self, page_id: &PageId) -> Result<PageSnapshot, CoreError> {
-        let page = self.require_live_page(page_id)?;
+        let page = self.view().require_live_document(page_id)?;
         let mut quarantined = Vec::new();
         let mut snapshot = page_metadata(&page, &self.doc, &mut quarantined)
             .ok_or_else(|| CoreError::PageDeleted(page_id.clone()))?;
@@ -34,7 +35,9 @@ impl GraphCore {
         &self,
         page_id: &PageId,
     ) -> Result<Option<PageSnapshot>, CoreError> {
-        let page = self.require_page(page_id)?;
+        let page = self
+            .view()
+            .require(page_id.as_str(), Address::PageAlias, Liveness::Any)?;
         let mut quarantined = Vec::new();
         let Some(mut snapshot) = page_metadata(&page, &self.doc, &mut quarantined) else {
             return Ok(None);

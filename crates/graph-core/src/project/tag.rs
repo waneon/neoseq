@@ -3,7 +3,7 @@
 use super::*;
 use crate::{
     core::CoreError,
-    policy::{self},
+    policy,
     schema::{
         entity::{self, EntityRecord},
         keys::record,

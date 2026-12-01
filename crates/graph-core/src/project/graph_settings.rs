@@ -1,11 +1,7 @@
 //! Graph settings and their default queries.
 
 use super::*;
-use crate::{
-    core::CoreError,
-    policy::{self},
-    schema::query_doc,
-};
+use crate::{core::CoreError, policy, schema::query_doc};
 use domain::{DefaultQueryId, DefaultQuerySnapshot, GraphConflict, GraphSettings, QueryOwner};
 use loro::LoroDoc;
 

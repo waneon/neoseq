@@ -240,7 +240,7 @@ fn page_roots_and_blocks_share_node_shape_and_tags_are_first_class() {
         .unwrap();
     }
 
-    let page_map = core.require_page(&page()).unwrap().map().clone();
+    let page_map = core.page_record(&page()).unwrap().map().clone();
     assert!(page_map.get("properties").is_none());
     assert!(page_map.get("defaults").is_some());
     let root = core.page_root(&page()).unwrap();
@@ -728,10 +728,10 @@ fn clone_snapshot_gets_a_new_graph_identity_without_losing_graph_state() {
     let mut cloned = GraphCore::from_snapshot(target_id.clone(), 99, &bytes).unwrap();
     assert_eq!(cloned.graph_id(), &target_id);
     assert!(
-        cloned.require_page(&page()).is_ok(),
+        cloned.page_record(&page()).is_ok(),
         "soft-deleted page is retained"
     );
-    assert!(cloned.require_page(&source_journal_id).is_ok());
+    assert!(cloned.page_record(&source_journal_id).is_ok());
 
     let result = cloned
         .execute(
@@ -745,7 +745,7 @@ fn clone_snapshot_gets_a_new_graph_identity_without_losing_graph_state() {
         .unwrap();
     assert!(result.update.is_empty(), "the copied journal day is reused");
 
-    let page_map = cloned.require_page(&page()).unwrap();
+    let page_map = cloned.page_record(&page()).unwrap();
     let outline = page_map.outline().unwrap();
     let copied_block = outline.nodes().into_iter().next().unwrap();
     let bag = outline

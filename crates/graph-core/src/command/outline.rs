@@ -1,20 +1,21 @@
-use super::{CoreError, GraphCore, block_id};
+use super::*;
 use crate::policy::{MAX_BLOCK_TEXT_BYTES, MAX_STRUCTURAL_TARGETS};
+use crate::{core::CoreError, schema::walk::block_id};
 use domain::{BlockId, OutlineOwner};
 use loro::{LoroTree, TreeID};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct OutlinePlan {
-    pub(super) before: OutlineState,
-    pub(super) roots: Vec<BlockId>,
+pub(crate) struct OutlinePlan {
+    pub(crate) before: OutlineState,
+    pub(crate) roots: Vec<BlockId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct MovePlan {
-    pub(super) outline: OutlinePlan,
-    pub(super) parent: Option<BlockId>,
-    pub(super) after: Option<BlockId>,
+pub(crate) struct MovePlan {
+    pub(crate) outline: OutlinePlan,
+    pub(crate) parent: Option<BlockId>,
+    pub(crate) after: Option<BlockId>,
 }
 
 /// An ordered program of hierarchy-independent tree moves.
@@ -22,40 +23,40 @@ pub(super) struct MovePlan {
 /// Each destination names only stable block identities, so applying a prepared
 /// plan never needs to rediscover siblings or parents from the live tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ReparentPlan {
+pub(crate) struct ReparentPlan {
     /// The requested blocks in document order; other steps carry blocks they adopt.
-    pub(super) roots: Vec<BlockId>,
-    pub(super) steps: Vec<ReparentStep>,
+    pub(crate) roots: Vec<BlockId>,
+    pub(crate) steps: Vec<ReparentStep>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ReparentStep {
-    pub(super) block_id: BlockId,
-    pub(super) destination: ReparentDestination,
+pub(crate) struct ReparentStep {
+    pub(crate) block_id: BlockId,
+    pub(crate) destination: ReparentDestination,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ReparentDestination {
+pub(crate) enum ReparentDestination {
     FirstChild { parent: BlockId },
     After { anchor: BlockId },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct MergePlan {
-    pub(super) before: OutlineState,
-    pub(super) source: BlockId,
-    pub(super) target: BlockId,
+pub(crate) struct MergePlan {
+    pub(crate) before: OutlineState,
+    pub(crate) source: BlockId,
+    pub(crate) target: BlockId,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct OutlineState {
-    pub(super) parents: BTreeMap<BlockId, Option<BlockId>>,
-    pub(super) children: BTreeMap<Option<BlockId>, Vec<BlockId>>,
-    document_order: Vec<BlockId>,
+pub(crate) struct OutlineState {
+    pub(crate) parents: BTreeMap<BlockId, Option<BlockId>>,
+    pub(crate) children: BTreeMap<Option<BlockId>, Vec<BlockId>>,
+    pub(crate) document_order: Vec<BlockId>,
 }
 
 impl OutlineState {
-    fn from_tree(outline: &LoroTree) -> Result<Self, CoreError> {
+    pub(crate) fn from_tree(outline: &LoroTree) -> Result<Self, CoreError> {
         let mut state = Self {
             parents: BTreeMap::new(),
             children: BTreeMap::new(),
@@ -65,7 +66,7 @@ impl OutlineState {
         Ok(state)
     }
 
-    fn add_nodes(
+    pub(crate) fn add_nodes(
         &mut self,
         outline: &LoroTree,
         nodes: &[TreeID],
@@ -87,7 +88,7 @@ impl OutlineState {
         Ok(())
     }
 
-    fn roots(&self, requested: &[BlockId]) -> Result<Vec<BlockId>, CoreError> {
+    pub(crate) fn roots(&self, requested: &[BlockId]) -> Result<Vec<BlockId>, CoreError> {
         if requested.is_empty() {
             return Err(CoreError::InvalidHierarchy(
                 "structural command requires at least one block".into(),
@@ -115,7 +116,11 @@ impl OutlineState {
             .collect())
     }
 
-    fn has_requested_ancestor(&self, block_id: &BlockId, requested: &BTreeSet<BlockId>) -> bool {
+    pub(crate) fn has_requested_ancestor(
+        &self,
+        block_id: &BlockId,
+        requested: &BTreeSet<BlockId>,
+    ) -> bool {
         let mut parent = self.parents.get(block_id).cloned().flatten();
         while let Some(current) = parent {
             if requested.contains(&current) {
@@ -126,7 +131,7 @@ impl OutlineState {
         false
     }
 
-    fn move_group(
+    pub(crate) fn move_group(
         &mut self,
         roots: &[BlockId],
         parent: Option<BlockId>,
@@ -196,7 +201,7 @@ impl OutlineState {
         Ok(())
     }
 
-    fn indent(&mut self, block_id: &BlockId) -> Result<ReparentStep, CoreError> {
+    pub(crate) fn indent(&mut self, block_id: &BlockId) -> Result<ReparentStep, CoreError> {
         let parent = self
             .parents
             .get(block_id)
@@ -231,7 +236,7 @@ impl OutlineState {
 
     /// Moves a block after its parent. The siblings that followed it become its
     /// last children, so the outdented block keeps the run it introduced.
-    fn outdent(&mut self, block_id: &BlockId) -> Result<Vec<ReparentStep>, CoreError> {
+    pub(crate) fn outdent(&mut self, block_id: &BlockId) -> Result<Vec<ReparentStep>, CoreError> {
         let parent = self
             .parents
             .get(block_id)
@@ -285,7 +290,7 @@ impl OutlineState {
         Ok(steps)
     }
 
-    fn move_one(
+    pub(crate) fn move_one(
         &mut self,
         block_id: &BlockId,
         parent: Option<BlockId>,
@@ -321,7 +326,7 @@ impl OutlineState {
         Ok(())
     }
 
-    fn is_descendant(&self, candidate: &BlockId, ancestor: &BlockId) -> bool {
+    pub(crate) fn is_descendant(&self, candidate: &BlockId, ancestor: &BlockId) -> bool {
         let mut current = Some(candidate.clone());
         while let Some(block_id) = current {
             if &block_id == ancestor {
@@ -333,13 +338,13 @@ impl OutlineState {
     }
 }
 
-impl GraphCore {
-    pub(super) fn outline_state(&self, owner: &OutlineOwner) -> Result<OutlineState, CoreError> {
-        self.require_live_outline_owner(owner)?;
+impl ReadView<'_> {
+    pub(crate) fn outline_state(&self, owner: &OutlineOwner) -> Result<OutlineState, CoreError> {
+        self.require_outline_owner(owner, Liveness::Live)?;
         OutlineState::from_tree(&self.outline(owner)?)
     }
 
-    pub(super) fn plan_move_blocks(
+    pub(crate) fn plan_move_blocks(
         &self,
         owner: &OutlineOwner,
         block_ids: &[BlockId],
@@ -357,7 +362,7 @@ impl GraphCore {
         })
     }
 
-    pub(super) fn plan_indent_blocks(
+    pub(crate) fn plan_indent_blocks(
         &self,
         owner: &OutlineOwner,
         block_ids: &[BlockId],
@@ -371,7 +376,7 @@ impl GraphCore {
         Ok(ReparentPlan { roots, steps })
     }
 
-    pub(super) fn plan_outdent_blocks(
+    pub(crate) fn plan_outdent_blocks(
         &self,
         owner: &OutlineOwner,
         block_ids: &[BlockId],
@@ -385,7 +390,7 @@ impl GraphCore {
         Ok(ReparentPlan { roots, steps })
     }
 
-    pub(super) fn plan_delete_blocks(
+    pub(crate) fn plan_delete_blocks(
         &self,
         owner: &OutlineOwner,
         block_ids: &[BlockId],
@@ -399,7 +404,7 @@ impl GraphCore {
 
     /// Merges a block into the line above it: the previous sibling, or a block on
     /// that sibling's last-child chain when its descendants are shown.
-    pub(super) fn plan_merge_block_backward(
+    pub(crate) fn plan_merge_block_backward(
         &self,
         owner: &OutlineOwner,
         block_id: &BlockId,

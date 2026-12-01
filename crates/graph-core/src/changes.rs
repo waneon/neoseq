@@ -4,7 +4,8 @@
 //! paths through the one schema path classifier the import validator uses.
 
 use crate::{
-    core::{CoreExecution, GraphCore, tree_id},
+    command::tree_id,
+    core::{CoreExecution, GraphCore},
     project::{ProjectionDiagnostics, materialize_block_content, project_bag_child},
     schema::{
         entity::{self, EntityRecord},

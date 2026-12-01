@@ -133,11 +133,12 @@ fn conversion_preserves_document_blocks_references_memberships_defaults_and_undo
         block
     );
     assert!(
-        core.prepare_transition(&Command::AddTag {
-            entity,
-            tag_id: tag("env")
-        })
-        .is_err()
+        core.view()
+            .lower(&Command::AddTag {
+                entity,
+                tag_id: tag("env")
+            })
+            .is_err()
     );
     run(&mut core, Command::Undo);
     assert_eq!(
@@ -166,11 +167,12 @@ fn names_are_shared_and_concurrent_cross_kind_collisions_are_preserved() {
             .unwrap();
     page(&mut left, "page", "  Env  ");
     assert!(
-        left.prepare_transition(&Command::EnsureTag {
-            tag_id: tag("another"),
-            name: "ENV".into()
-        })
-        .is_err()
+        left.view()
+            .lower(&Command::EnsureTag {
+                tag_id: tag("another"),
+                name: "ENV".into()
+            })
+            .is_err()
     );
     run(
         &mut right,
@@ -287,10 +289,10 @@ fn legacy_tag_converts_in_place_without_recreating_its_tree() {
     .result
     .created_block
     .unwrap();
-    let container = core.require_tag(&tag("legacy")).unwrap().container_id();
+    let container = core.tag_record(&tag("legacy")).unwrap().container_id();
     convert(&mut core, "legacy", EntityKind::Page);
     assert_eq!(
-        core.require_page(&id("legacy")).unwrap().container_id(),
+        core.page_record(&id("legacy")).unwrap().container_id(),
         container
     );
     assert_eq!(core.snapshot().unwrap().pages[0].blocks[0].id, block);
@@ -306,7 +308,7 @@ fn legacy_tag_converts_in_place_without_recreating_its_tree() {
 fn schema_8_title_reads_from_its_text_until_a_rename_moves_it_to_the_register() {
     let mut core = new();
     page(&mut core, "plan", "Plan");
-    let record = core.require_page(&id("plan")).unwrap();
+    let record = core.page_record(&id("plan")).unwrap();
     // The shape a schema-8 writer left: the name only in the root text.
     record.map().delete("name").unwrap();
     record
@@ -333,7 +335,7 @@ fn schema_8_title_reads_from_its_text_until_a_rename_moves_it_to_the_register() 
             title: "New plan".into(),
         },
     );
-    let record = core.require_page(&id("plan")).unwrap();
+    let record = core.page_record(&id("plan")).unwrap();
     assert_eq!(record.name().as_deref(), Some("New plan"));
     let text = record
         .node()

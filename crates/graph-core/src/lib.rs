@@ -2,6 +2,7 @@
 
 mod archive;
 mod changes;
+mod command;
 #[cfg(test)]
 mod convergence_tests;
 mod core;

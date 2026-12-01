@@ -1,5 +1,6 @@
 //! Behavioral tests of `GraphCore`, one file per topic.
 
+mod addressing;
 mod admission;
 mod batch;
 mod content;
@@ -13,10 +14,19 @@ mod queries;
 mod structure;
 
 use super::*;
+use crate::command::{initialize_lifecycle, node_has_tag, tree_id};
 use crate::project::*;
 use crate::schema::raw::as_text;
+use crate::schema::{
+    field::{self, key},
+    keys::{builtin, node, record, root, settings},
+    query_doc,
+    raw::{as_map, child_map},
+};
 use domain::*;
+use loro::LoroMap;
 use query::{IndexChange, IndexUnit, IndexUnitId};
+use std::collections::BTreeSet;
 
 fn graph() -> GraphId {
     GraphId::new("test-graph").unwrap()

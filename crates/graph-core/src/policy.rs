@@ -6,11 +6,11 @@ use crate::{
     core::CoreError,
     schema::{
         entity::{self, EntityRecord},
-        field,
+        field::{self, Payload},
         keys::{builtin, inline},
     },
 };
-use domain::{EntityKind, GraphConflict, PageId, PropertyKey};
+use domain::{EntityKind, GraphConflict, LocalDate, PageId, PropertyKey, PropertyValue};
 use loro::{LoroDoc, LoroMap};
 use std::collections::BTreeMap;
 
@@ -105,6 +105,17 @@ pub(crate) fn page_kind(properties: &LoroMap) -> Option<String> {
 /// is exempt from the name requirement and from name uniqueness.
 pub(crate) fn is_journal(kind: EntityKind, properties: &LoroMap) -> bool {
     kind == EntityKind::Page && has_journal_kind(properties)
+}
+
+/// The day a journal stands for, when its field decodes.
+pub(crate) fn journal_date(properties: &LoroMap) -> Option<LocalDate> {
+    match field::decode_in(properties, builtin::JOURNAL_DATE)?
+        .ok()?
+        .payload
+    {
+        Payload::Single(Some(PropertyValue::Date(date))) => Some(date),
+        _ => None,
+    }
 }
 
 /// Whether a page kind property says journal, whatever the record's kind.

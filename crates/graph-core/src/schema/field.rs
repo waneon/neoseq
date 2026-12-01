@@ -146,6 +146,11 @@ impl StoredField {
     }
 }
 
+/// A property key the core names statically.
+pub(crate) fn key(value: &str) -> PropertyKey {
+    PropertyKey::new(value).expect("static key")
+}
+
 /// The member slot of a set value: the hash of its encoding.
 pub(crate) fn member_slot(value: &PropertyValue) -> Result<String, CoreError> {
     Ok(hex::encode(Sha256::digest(serde_json::to_vec(value)?)))

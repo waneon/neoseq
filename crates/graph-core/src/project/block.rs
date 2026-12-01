@@ -2,8 +2,9 @@
 
 use super::*;
 use crate::{
+    command::{Liveness, ReadView},
     core::{CoreError, GraphCore},
-    policy::{self},
+    policy,
     schema::{
         keys::{inline, node},
         raw::child_map,
@@ -20,24 +21,33 @@ use loro::{
 
 impl GraphCore {
     pub fn outline_snapshot(&self, owner: &OutlineOwner) -> Result<OutlineSnapshot, CoreError> {
-        self.require_live_outline_owner(owner)?;
-        let outline = self.outline(owner)?;
-        let mut quarantined = Vec::new();
-        let mut blocks = Vec::new();
-        for root in outline.roots() {
-            blocks.push(block_snapshot(
-                &outline,
-                root,
-                owner,
-                &self.doc,
-                &mut quarantined,
-            )?);
-        }
-        Ok(OutlineSnapshot {
-            owner: owner.clone(),
-            blocks,
-        })
+        outline_snapshot(self.view(), owner)
     }
+}
+
+/// The visible blocks of a live outline.
+pub(crate) fn outline_snapshot(
+    view: ReadView<'_>,
+    owner: &OutlineOwner,
+) -> Result<OutlineSnapshot, CoreError> {
+    let outline = view
+        .require_outline_owner(owner, Liveness::Live)?
+        .require_outline()?;
+    let mut quarantined = Vec::new();
+    let mut blocks = Vec::new();
+    for root in outline.roots() {
+        blocks.push(block_snapshot(
+            &outline,
+            root,
+            owner,
+            view.doc,
+            &mut quarantined,
+        )?);
+    }
+    Ok(OutlineSnapshot {
+        owner: owner.clone(),
+        blocks,
+    })
 }
 
 /// What a whole-graph projection does with each outline. A summary carries no

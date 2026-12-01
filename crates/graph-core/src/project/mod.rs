@@ -22,7 +22,7 @@ use properties::*;
 use queries::*;
 use tag::*;
 
-pub(crate) use block::materialize_block_content;
+pub(crate) use block::{materialize_block_content, outline_snapshot};
 pub(crate) use graph_settings::graph_settings_snapshot;
 pub(crate) use properties::{decode_bag, project_bag_child};
 pub(crate) use queries::{decode_query_document, derived_query_source};
