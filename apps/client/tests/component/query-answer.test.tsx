@@ -4,7 +4,7 @@ import type { BuiltQueryResult, FieldSemantics, RdfTerm } from "../../src/genera
 import { EMPTY_SNAPSHOT } from "../../src/core-port/snapshot";
 import { initialQueryView } from "../../src/entities/query-document";
 import { CellValue, resultViewRows, type CellContext } from "../../src/features/query/cells";
-import { resultColumns } from "../../src/features/query/QueryPanel";
+import { resultColumns } from "../../src/features/query/answer";
 
 const text = (value: string): RdfTerm => ({
   kind: "literal",
