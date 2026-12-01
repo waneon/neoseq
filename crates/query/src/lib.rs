@@ -16,7 +16,7 @@ use domain::{
     PropertyValue, TagId, TagSnapshot,
 };
 use oxigraph::model::{
-    Dataset, GraphNameRef, Literal, NamedNode, Quad, QuadRef, Term, Triple, Variable,
+    Dataset, GraphNameRef, Literal, NamedNode, NamedNodeRef, Quad, QuadRef, Term, Triple, Variable,
     vocab::{rdf, xsd},
 };
 use oxigraph::sparql::{QueryResults, SparqlEvaluator};
@@ -508,11 +508,54 @@ impl Ord for TotalF64 {
     }
 }
 
+/// A literal the accelerator can order. SPARQL compares every numeric
+/// datatype by value and never compares a number with a date, so integers,
+/// decimals, and doubles share one class and dates form another.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum OrderedValue {
     Number(TotalF64),
-    Integer(i64),
     Date(String),
+}
+
+impl OrderedValue {
+    fn same_class(&self, other: &Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::Number(_), Self::Number(_)) | (Self::Date(_), Self::Date(_))
+        )
+    }
+}
+
+/// How many values of each class one predicate holds. Only a predicate whose
+/// values all share one ordered class orders the same way SPARQL does.
+#[derive(Default, Clone, Copy)]
+struct ValueClasses {
+    numbers: usize,
+    dates: usize,
+    other: usize,
+}
+
+impl ValueClasses {
+    fn adjust(&mut self, value: Option<&OrderedValue>, insert: bool) {
+        let slot = match value {
+            Some(OrderedValue::Number(_)) => &mut self.numbers,
+            Some(OrderedValue::Date(_)) => &mut self.dates,
+            None => &mut self.other,
+        };
+        *slot = if insert {
+            *slot + 1
+        } else {
+            slot.saturating_sub(1)
+        };
+    }
+
+    fn is_empty(self) -> bool {
+        self.numbers == 0 && self.dates == 0 && self.other == 0
+    }
+
+    fn uniformly_ordered(self) -> bool {
+        self.other == 0 && (self.numbers == 0) != (self.dates == 0)
+    }
 }
 
 #[derive(Default)]
@@ -520,6 +563,7 @@ struct PropertyIndex {
     presence: HashMap<String, RoaringBitmap>,
     exact: HashMap<(String, Term), RoaringBitmap>,
     ordered: HashMap<String, BTreeMap<OrderedValue, RoaringBitmap>>,
+    classes: HashMap<String, ValueClasses>,
 }
 
 impl PropertyIndex {
@@ -539,7 +583,12 @@ impl PropertyIndex {
                 .entry((predicate.clone(), value.clone()))
                 .or_default()
                 .insert(id);
-            if let Some(value) = ordered_value(&value) {
+            let ordered = ordered_value(&value);
+            self.classes
+                .entry(predicate.clone())
+                .or_default()
+                .adjust(ordered.as_ref(), true);
+            if let Some(value) = ordered {
                 self.ordered
                     .entry(predicate.clone())
                     .or_default()
@@ -560,7 +609,14 @@ impl PropertyIndex {
             let value = triple.object.clone();
             remove_from_posting(&mut self.presence, &predicate, id);
             remove_from_posting(&mut self.exact, &(predicate.clone(), value.clone()), id);
-            if let Some(ordered) = ordered_value(&value)
+            let ordered = ordered_value(&value);
+            if let Some(classes) = self.classes.get_mut(&predicate) {
+                classes.adjust(ordered.as_ref(), false);
+                if classes.is_empty() {
+                    self.classes.remove(&predicate);
+                }
+            }
+            if let Some(ordered) = ordered
                 && let Some(values) = self.ordered.get_mut(&predicate)
             {
                 if let Some(posting) = values.get_mut(&ordered) {
@@ -598,6 +654,10 @@ impl PropertyIndex {
         };
         let mut matches = RoaringBitmap::new();
         for (value, posting) in values {
+            // A number and a date never compare in SPARQL; the filter is false.
+            if !value.same_class(bound) {
+                continue;
+            }
             let ordering = value.cmp(bound);
             let accepted = match operator {
                 Comparison::Equal => ordering == Ordering::Equal,
@@ -613,8 +673,12 @@ impl PropertyIndex {
         matches
     }
 
-    fn has_ordered(&self, predicate: &str) -> bool {
-        self.ordered.contains_key(predicate)
+    /// Whether ordering this predicate's values by [`OrderedValue`] is the
+    /// order SPARQL gives them: every value is a number, or every one a date.
+    fn orders_uniformly(&self, predicate: &str) -> bool {
+        self.classes
+            .get(predicate)
+            .is_some_and(|classes| classes.uniformly_ordered())
     }
 
     fn ordered_subjects(
@@ -717,26 +781,45 @@ fn indexed_predicate(predicate: &str) -> bool {
     predicate != NEO_CONTENT && predicate != NEO_NAME
 }
 
+const NUMERIC_DATATYPES: &[NamedNodeRef<'static>] = &[
+    xsd::DOUBLE,
+    xsd::FLOAT,
+    xsd::DECIMAL,
+    xsd::INTEGER,
+    xsd::LONG,
+    xsd::INT,
+    xsd::SHORT,
+    xsd::BYTE,
+    xsd::NON_NEGATIVE_INTEGER,
+    xsd::NON_POSITIVE_INTEGER,
+    xsd::POSITIVE_INTEGER,
+    xsd::NEGATIVE_INTEGER,
+    xsd::UNSIGNED_LONG,
+    xsd::UNSIGNED_INT,
+    xsd::UNSIGNED_SHORT,
+    xsd::UNSIGNED_BYTE,
+];
+
 fn ordered_value(value: &Term) -> Option<OrderedValue> {
     let Term::Literal(value) = value else {
         return None;
     };
-    match value.datatype().as_str() {
-        datatype if datatype == xsd::DOUBLE.as_str() => value
+    let datatype = value.datatype();
+    if NUMERIC_DATATYPES.contains(&datatype) {
+        return value
             .value()
             .parse::<f64>()
             .ok()
             .filter(|value| value.is_finite())
+            // SPARQL equality holds between -0 and 0; a total order does not.
+            .map(|value| if value == 0.0 { 0.0 } else { value })
             .map(TotalF64)
-            .map(OrderedValue::Number),
-        datatype if datatype == xsd::INTEGER.as_str() => {
-            value.value().parse().ok().map(OrderedValue::Integer)
-        }
-        datatype if datatype == xsd::DATE.as_str() => {
-            Some(OrderedValue::Date(value.value().to_owned()))
-        }
-        _ => None,
+            .map(OrderedValue::Number);
     }
+    if datatype == xsd::DATE {
+        return Some(OrderedValue::Date(value.value().to_owned()));
+    }
+    None
 }
 
 /// One open graph's derived RDF index. Oxigraph's in-memory store provides the
@@ -2721,7 +2804,7 @@ fn top_k_order(
         let predicate = mandatory
             .get(&variable)
             .or_else(|| optional.get(&variable))?;
-        if !property_index.has_ordered(predicate) {
+        if !property_index.orders_uniformly(predicate) {
             return None;
         }
         Some(TopKOrder::Property {
@@ -3658,6 +3741,62 @@ mod tests {
             panic!("expected SELECT")
         };
         assert_eq!(accelerated, fallback);
+    }
+
+    /// Property values are stored as `xsd:double`, while a hand-written bound
+    /// such as `5` is an `xsd:integer`. SPARQL compares the two by value, so the
+    /// accelerator's candidate set must too: otherwise every stored number sorts
+    /// below every integer bound, `< 5` admits every subject, and a descending
+    /// top-k keeps only rows the final filter then discards.
+    #[test]
+    fn numeric_top_k_compares_integer_bounds_and_stored_doubles_by_value() {
+        let mut snapshot = ordered_snapshot(12_001);
+        for (index, block) in snapshot.pages[0].blocks.iter_mut().enumerate() {
+            block.properties = bag([single(
+                "user.estimate",
+                PropertyValue::Number((index % 10) as f64),
+            )]);
+        }
+        let index = GraphIndex::new(&snapshot).unwrap();
+        for (filter, order, expected) in [
+            ("?estimate < 5", "DESC(?estimate) ?block", "4"),
+            ("?estimate <= 4", "DESC(?estimate) ?block", "4"),
+            ("?estimate = 4", "?estimate ?block", "4"),
+            ("?estimate >= 9", "?estimate ?block", "9"),
+        ] {
+            let source = format!(
+                "PREFIX neo: <urn:neoseq:vocab:v1:>\n\
+                 PREFIX prop: <urn:neoseq:property:>\n\
+                 SELECT ?block ?estimate WHERE {{\n\
+                   ?block a neo:Block ; prop:user.estimate ?estimate .\n\
+                   FILTER ({filter})\n\
+                 }} ORDER BY {order} LIMIT 100"
+            );
+            let QueryResult::Select { rows, .. } = index.execute(request(&source)).unwrap() else {
+                panic!("expected SELECT")
+            };
+            // An unplannable filter beside it keeps the same question off the
+            // accelerator, so Oxigraph alone answers it.
+            let unaccelerated =
+                source.replace("} ORDER BY", "  FILTER(STRLEN(\"x\") = 1)\n} ORDER BY");
+            let QueryResult::Select {
+                rows: expected_rows,
+                ..
+            } = index.execute(request(&unaccelerated)).unwrap()
+            else {
+                panic!("expected SELECT")
+            };
+            assert_eq!(rows.len(), 100, "{filter} ORDER BY {order}");
+            assert!(rows == expected_rows, "{filter} ORDER BY {order}");
+            assert!(
+                rows.iter().all(|row| matches!(
+                    &row["estimate"],
+                    RdfTerm::Literal { value, .. } if value.parse::<f64>().unwrap()
+                        == expected.parse::<f64>().unwrap()
+                )),
+                "{filter} ORDER BY {order}"
+            );
+        }
     }
 
     #[test]
