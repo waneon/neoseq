@@ -12,7 +12,10 @@ use super::{
     validate_name, validate_text, write_query_document_snapshot,
 };
 use crate::SemanticEvent;
-use crate::schema::keys::{builtin, inline, node, query_doc, record, settings};
+use crate::schema::{
+    entity,
+    keys::{builtin, inline, node, query_doc, record, settings},
+};
 use domain::{
     BlockId, Cardinality, Command, DefaultQueryId, EntityId, HistoryScope, InlineContent,
     LocalDate, OutlineFragment, OutlineFragmentItem, OutlineItem, OutlineOwner, PageId,
@@ -981,7 +984,8 @@ impl GraphCore {
                         "journals cannot change document kind".into(),
                     ));
                 }
-                let name = crate::entities::name(&record)
+                let name = record
+                    .name()
                     .ok_or_else(|| CoreError::PageNotFound(id.clone()))?;
                 ensure_page_name_available(&self.doc, id, &name)?;
                 NormalizedTransition::new(
@@ -995,10 +999,7 @@ impl GraphCore {
             }
             Command::EnsurePage { page_id, title } => {
                 validate_entity_name(title, "page")?;
-                if crate::entities::all(&self.doc)
-                    .get(page_id.as_str())
-                    .is_none()
-                {
+                if !entity::contains(&self.doc, page_id.as_str()) {
                     ensure_page_name_available(&self.doc, page_id, title)?;
                 }
                 NormalizedTransition::ensure(EntitySeed::RegularPage {
@@ -1045,7 +1046,9 @@ impl GraphCore {
                 )
             }
             Command::RestorePage { page_id } => {
-                let title = crate::entities::name(&self.require_page(page_id)?)
+                let title = self
+                    .require_page(page_id)?
+                    .name()
                     .ok_or_else(|| CoreError::PageNotFound(page_id.clone()))?;
                 validate_name(&title, "page")?;
                 ensure_page_name_available(&self.doc, page_id, &title)?;
@@ -1064,10 +1067,7 @@ impl GraphCore {
             }
             Command::EnsureTag { tag_id, name } => {
                 validate_entity_name(name, "tag")?;
-                if crate::entities::tags(&self.doc)
-                    .get(tag_id.as_str())
-                    .is_none()
-                {
+                if !entity::contains(&self.doc, tag_id.as_str()) {
                     ensure_tag_name_available(&self.doc, tag_id, name)?;
                 }
                 NormalizedTransition::ensure(EntitySeed::Tag {
@@ -1110,7 +1110,8 @@ impl GraphCore {
             }
             Command::RestoreTag { tag_id } => {
                 let tag = self.require_tag(tag_id)?;
-                let name = crate::entities::name(&tag)
+                let name = tag
+                    .name()
                     .ok_or_else(|| CoreError::TagNotFound(tag_id.clone()))?;
                 validate_name(&name, "tag")?;
                 ensure_tag_name_available(&self.doc, tag_id, &name)?;
@@ -2144,10 +2145,10 @@ impl GraphCore {
                 },
                 PrimitiveOp::AssignKind { id, kind } => {
                     let record = self.require_page(id)?;
-                    if crate::entities::kind(&record) != *kind {
-                        let root = crate::entities::root(&record);
+                    if record.kind() != *kind {
+                        let root = super::record_node(&record)?;
                         root.ensure_mergeable_map(node::TAG_REFS)?;
-                        record.ensure_mergeable_map(record::DEFAULTS)?;
+                        record.map().ensure_mergeable_map(record::DEFAULTS)?;
                         let properties = root.ensure_mergeable_map(node::PROPERTIES)?;
                         if !bag_contains_key(&properties, &key(builtin::PAGE_KIND)) {
                             set_single(
@@ -2156,13 +2157,7 @@ impl GraphCore {
                                 &PropertyValue::String(builtin::PAGE_KIND_REGULAR.into()),
                             )?;
                         }
-                        record.insert(
-                            record::KIND,
-                            match kind {
-                                domain::EntityKind::Page => record::KIND_PAGE,
-                                domain::EntityKind::Tag => record::KIND_TAG,
-                            },
-                        )?;
+                        record.set_kind(*kind)?;
                         outcome.changed = true;
                     }
                 }
@@ -2171,7 +2166,7 @@ impl GraphCore {
                         LifecycleEntity::Page(id) => self.require_page(id)?,
                         LifecycleEntity::Tag(id) => self.require_tag(id)?,
                     };
-                    crate::entities::set_name(&record, name)?;
+                    record.set_name(name)?;
                     outcome.changed = true;
                 }
                 PrimitiveOp::AssignDeleted { target, deleted } => {
@@ -2702,18 +2697,18 @@ impl GraphCore {
     }
 
     fn tag_reference_targets(&self, tag_id: &TagId) -> Result<Vec<TagReferenceTarget>, CoreError> {
-        let mut owners = Vec::new();
-        crate::entities::all(&self.doc).for_each(|id, value| {
-            if let Some(record) = as_map(value) {
-                owners.push((crate::entities::owner(id, &record), record));
-            }
-        });
+        let mut owners = entity::records(&self.doc)
+            .into_iter()
+            .map(|record| (record.owner(), record))
+            .collect::<Vec<_>>();
         owners.sort_by(|left, right| left.0.cmp(&right.0));
 
         let mut targets = Vec::new();
-        for (owner, map) in owners {
-            let root_tagged = node_has_tag(&crate::entities::root(&map), tag_id);
-            let outline = match map.get(record::OUTLINE) {
+        for (owner, record) in owners {
+            let root_tagged = record
+                .node()
+                .is_some_and(|node| node_has_tag(&node, tag_id));
+            let outline = match record.map().get(record::OUTLINE) {
                 Some(value) => as_tree(value).ok_or_else(|| {
                     CoreError::InvalidHierarchy("owner outline is invalid".into())
                 })?,

@@ -1,5 +1,7 @@
 //! The storage schema: the only code that names Loro keys or container types.
 
 pub(crate) mod doc;
+pub(crate) mod entity;
 pub(crate) mod keys;
 pub(crate) mod raw;
+pub(crate) mod walk;

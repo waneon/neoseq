@@ -5,11 +5,12 @@ use self::transition::{CreationSlot, NormalizedTransition};
 use crate::schema::{
     self,
     doc::GRAPH_SETTINGS_SCHEMA_VERSION,
+    entity::{self, EntityRecord},
     keys::{builtin, field, inline, meta, node, query_doc, record, root, settings},
     raw::{
-        as_map, as_string, as_text, as_tree, child_map, child_text, child_tree, map_bool, map_i64,
-        map_string,
+        as_map, as_string, as_text, as_tree, child_map, child_text, map_bool, map_i64, map_string,
     },
+    walk,
 };
 use crate::{
     SemanticEvent,
@@ -20,7 +21,7 @@ use crate::{
 };
 use domain::{
     BlockContentUpdate, BlockId, BlockSnapshot, Cardinality, Command, CommandEnvelope, CommandId,
-    CommandResult, ContentRangeChange, DefaultQueryId, DefaultQuerySnapshot, EntityId,
+    CommandResult, ContentRangeChange, DefaultQueryId, DefaultQuerySnapshot, EntityId, EntityKind,
     GraphChanges, GraphConflict, GraphId, GraphSettings, GraphSnapshot, GraphSummary,
     HistoryEffect, HistoryScope, InlineContent, MAX_QUERY_SOURCE_BYTES, MAX_QUERY_VIEWS,
     OUTLINE_FRAGMENT_KIND, OUTLINE_FRAGMENT_VERSION, OutlineFragment, OutlineFragmentItem,
@@ -463,7 +464,6 @@ impl ProjectionChangeTracker {
             .captured
             .lock()
             .expect("projection change tracker mutex poisoned");
-        let pages = crate::entities::all(doc);
         let mut mappings = ContentMappings::new();
         for change in captured.iter() {
             let Some(delta) = &change.text else { continue };
@@ -481,8 +481,8 @@ impl ProjectionChangeTracker {
             };
             let owner = change.path.iter().find_map(|(container, index)| {
                 let Index::Key(key) = index else { return None };
-                let record = pages.get(key).and_then(as_map)?;
-                (record.id() == *container).then(|| crate::entities::owner(key, &record))
+                let record = entity::get(doc, key)?;
+                (record.container_id() == *container).then(|| record.owner())
             });
             let Some(owner) = owner else { continue };
             let mapping = mappings.entry((owner, block_id)).or_default();
@@ -519,7 +519,6 @@ impl ProjectionChangeTracker {
             .lock()
             .expect("projection change tracker mutex poisoned");
         let mut result = GraphChangeSet::default();
-        let records = crate::entities::all(doc);
         let roots = root::HOMES.map(|name| doc.get_map(name).id());
         let created: BTreeSet<_> = captured
             .iter()
@@ -550,8 +549,8 @@ impl ProjectionChangeTracker {
             }
             if roots.contains(&change.target) {
                 for id in &change.map_keys {
-                    if let Some(record) = records.get(id).and_then(as_map) {
-                        match crate::entities::owner(id, &record) {
+                    if let Some(record) = entity::get(doc, id) {
+                        match record.owner() {
                             OutlineOwner::Page { id } => result.include_page(id),
                             OutlineOwner::Tag { id } => result.include_tag(id),
                         }
@@ -562,24 +561,22 @@ impl ProjectionChangeTracker {
             }
             if let Some((id, record)) = change.path.iter().find_map(|(container, index)| {
                 let Index::Key(key) = index else { return None };
-                let record = records.get(key).and_then(as_map)?;
-                (record.id() == *container).then_some((key.as_ref(), record))
+                let record = entity::get(doc, key)?;
+                (record.container_id() == *container).then_some((key.as_ref(), record))
             }) {
-                let name_changed = (change.target == record.id()
+                let name_changed = (change.target == record.container_id()
                     && change.map_keys.iter().any(|key| key == record::NAME))
-                    || matches!(
-                        crate::entities::root(&record).get(node::CONTENT),
-                        Some(ValueOrContainer::Container(Container::Text(text)))
-                            if text.id() == change.target
-                    );
+                    || record
+                        .title_text()
+                        .is_some_and(|text| text.id() == change.target);
                 if !created.contains(id)
                     && (name_changed
-                        || (change.target == record.id()
+                        || (change.target == record.container_id()
                             && change.map_keys.iter().any(|key| key == record::KIND)))
                 {
                     result.require_rebuild();
                 }
-                match crate::entities::owner(id, &record) {
+                match record.owner() {
                     OutlineOwner::Page { id } => result.include_page(id),
                     OutlineOwner::Tag { id } => result.include_tag(id),
                 }
@@ -1150,52 +1147,36 @@ impl GraphCore {
     /// neither performs a second interpretation of CRDT state.
     fn project_graph(&self, blocks: Blocks) -> Result<ProjectedGraph, CoreError> {
         let mut diagnostics = ProjectionDiagnostics::default();
-        let mut tag_headers = BTreeMap::<TagId, (TagSummary, LoroMap)>::new();
-        crate::entities::tags(&self.doc).for_each(|raw_id, value| {
-            let Ok(tag_id) = TagId::new(raw_id) else {
-                diagnostics
-                    .quarantined
-                    .push(format!("tag:{raw_id}:invalid-id"));
-                return;
-            };
-            let Some(tag) = as_map(value) else {
-                diagnostics
-                    .quarantined
-                    .push(format!("tag:{raw_id}:not-map"));
-                return;
-            };
-            if let Some(summary) = project_tag_summary(&tag_id, &tag, &mut diagnostics) {
-                tag_headers.insert(tag_id, (summary, tag));
-            }
-        });
+        let mut tag_headers = BTreeMap::<TagId, (TagSummary, EntityRecord)>::new();
         let mut page_directory = BTreeMap::<PageId, PageDirectoryEntry>::new();
-        let mut page_headers = BTreeMap::<PageId, (PageSnapshot, LoroMap)>::new();
-        crate::entities::all(&self.doc).for_each(|raw_id, value| {
-            let Ok(page_id) = PageId::new(raw_id) else {
-                diagnostics
-                    .quarantined
-                    .push(format!("page:{raw_id}:invalid-id"));
-                return;
+        let mut page_headers = BTreeMap::<PageId, (PageSnapshot, EntityRecord)>::new();
+        for (raw_id, entry) in entity::entries(&self.doc) {
+            let record = match entry {
+                Ok(record) => record,
+                Err(issue) => {
+                    diagnostics
+                        .quarantined
+                        .push(format!("page:{raw_id}:{}", issue.code()));
+                    continue;
+                }
             };
-            let Some(page) = as_map(value) else {
-                diagnostics
-                    .quarantined
-                    .push(format!("page:{raw_id}:not-map"));
-                return;
-            };
-            let Some(header) = project_page_header(&page_id, &page, &self.doc, &mut diagnostics)
-            else {
-                return;
-            };
-            page_directory.insert(page_id.clone(), header.directory);
-            if let Some(snapshot) = header.snapshot {
-                page_headers.insert(page_id, (snapshot, page));
+            if record.kind() == EntityKind::Tag
+                && let Some(summary) = project_tag_summary(&record, &mut diagnostics)
+            {
+                tag_headers.insert(record.tag_id(), (summary, record.clone()));
             }
-        });
+            let Some(header) = project_page_header(&record, &self.doc, &mut diagnostics) else {
+                continue;
+            };
+            page_directory.insert(record.page_id(), header.directory);
+            if let Some(snapshot) = header.snapshot {
+                page_headers.insert(record.page_id(), (snapshot, record));
+            }
+        }
         let mut tags = Vec::with_capacity(tag_headers.len());
         for (tag_id, (summary, tag)) in tag_headers {
             let owner = OutlineOwner::Tag { id: tag_id };
-            let outline = tag_outline(&tag)?;
+            let outline = record_outline(&tag)?;
             tags.push(TagSnapshot {
                 id: summary.id,
                 name: summary.name,
@@ -1210,7 +1191,7 @@ impl GraphCore {
             let owner = OutlineOwner::Page {
                 id: page_id.clone(),
             };
-            let Some(outline) = child_tree(&page, record::OUTLINE) else {
+            let Some(outline) = page.outline() else {
                 diagnostics
                     .quarantined
                     .push(format!("page:{page_id}:outline:missing-or-invalid"));
@@ -1305,7 +1286,7 @@ impl GraphCore {
     pub fn page_snapshot(&self, page_id: &PageId) -> Result<PageSnapshot, CoreError> {
         let page = self.require_live_page(page_id)?;
         let mut quarantined = Vec::new();
-        let mut snapshot = page_metadata(page_id, &page, &self.doc, &mut quarantined)
+        let mut snapshot = page_metadata(&page, &self.doc, &mut quarantined)
             .ok_or_else(|| CoreError::PageDeleted(page_id.clone()))?;
         snapshot.blocks = self
             .outline_snapshot(&OutlineOwner::Page {
@@ -1377,15 +1358,10 @@ impl GraphCore {
     ) -> Result<impl Iterator<Item = Result<IndexUnit, CoreError>> + '_, CoreError> {
         let mut quarantined = Vec::new();
         let tags = tag_snapshots(&self.doc, &mut quarantined)?;
-        let pages = crate::entities::all(&self.doc);
-        let mut page_ids = BTreeSet::new();
-        pages.for_each(|raw_id, value| {
-            if as_map(value).is_some()
-                && let Ok(page_id) = PageId::new(raw_id)
-            {
-                page_ids.insert(page_id);
-            }
-        });
+        let page_ids = entity::records(&self.doc)
+            .into_iter()
+            .map(|record| record.page_id())
+            .collect::<BTreeSet<_>>();
 
         let tag_units = tags.into_iter().map(|tag| Ok(IndexUnit::Tag(tag)));
         let page_units = page_ids.into_iter().filter_map(move |page_id| {
@@ -1404,10 +1380,10 @@ impl GraphCore {
     ) -> Result<Option<PageSnapshot>, CoreError> {
         let page = self.require_page(page_id)?;
         let mut quarantined = Vec::new();
-        let Some(mut snapshot) = page_metadata(page_id, &page, &self.doc, &mut quarantined) else {
+        let Some(mut snapshot) = page_metadata(&page, &self.doc, &mut quarantined) else {
             return Ok(None);
         };
-        let Some(outline) = child_tree(&page, record::OUTLINE) else {
+        let Some(outline) = page.outline() else {
             return Ok(Some(snapshot));
         };
         for root in outline.roots() {
@@ -1717,8 +1693,7 @@ impl GraphCore {
         date: Option<domain::LocalDate>,
         now: &str,
     ) -> Result<Option<PageId>, CoreError> {
-        let pages = crate::entities::all(&self.doc);
-        if pages.get(page_id.as_str()).is_some() {
+        if entity::contains(&self.doc, page_id.as_str()) {
             return Ok(None);
         }
         let page = self
@@ -1732,7 +1707,7 @@ impl GraphCore {
         let properties = root.ensure_mergeable_map(node::PROPERTIES)?;
         let outline = page.ensure_mergeable_tree(record::OUTLINE)?;
         outline.enable_fractional_index(0);
-        crate::entities::set_name(&page, title.unwrap_or_default())?;
+        page.insert(record::NAME, title.unwrap_or_default())?;
         set_single(
             &properties,
             &key(builtin::PAGE_KIND),
@@ -1754,18 +1729,10 @@ impl GraphCore {
     /// the source graph ID. Resolve the semantic journal date first to avoid
     /// creating a duplicate day after import.
     fn journal_page_id(&self, date: &domain::LocalDate) -> PageId {
-        let pages = crate::entities::all(&self.doc);
         let mut matches = Vec::new();
-        pages.for_each(|raw_id, value| {
-            let Ok(page_id) = PageId::new(raw_id) else {
-                return;
-            };
-            let Some(page) = as_map(value) else {
-                return;
-            };
-            let root = crate::entities::root(&page);
-            let Some(properties) = child_map(&root, node::PROPERTIES) else {
-                return;
+        for record in entity::records(&self.doc) {
+            let Some(properties) = record.properties() else {
+                continue;
             };
             let (fields, _) = decode_bag(&properties);
             let is_journal = fields.get(builtin::PAGE_KIND).is_some_and(|field| {
@@ -1775,9 +1742,9 @@ impl GraphCore {
                 .get(builtin::JOURNAL_DATE)
                 .is_some_and(|field| field.values == [PropertyValue::Date(date.clone())]);
             if is_journal && is_date {
-                matches.push(page_id);
+                matches.push(record.page_id());
             }
-        });
+        }
         matches.sort();
         matches
             .into_iter()
@@ -1792,15 +1759,11 @@ impl GraphCore {
         now: &str,
     ) -> Result<Option<TagId>, CoreError> {
         let id = PageId::new(tag_id.as_str()).expect("valid entity ID");
-        if crate::entities::all(&self.doc)
-            .get(tag_id.as_str())
-            .is_some()
-        {
+        if entity::contains(&self.doc, tag_id.as_str()) {
             return Ok(None);
         }
         self.ensure_page(&id, builtin::PAGE_KIND_REGULAR, Some(name), None, now)?;
-        self.require_page(&id)?
-            .insert(record::KIND, record::KIND_TAG)?;
+        self.require_page(&id)?.set_kind(EntityKind::Tag)?;
         Ok(Some(tag_id.clone()))
     }
 
@@ -1937,9 +1900,9 @@ impl GraphCore {
             .into_iter()
             .map(|(id, name)| (canonical_entity_name(&name), id))
             .collect::<BTreeMap<_, _>>();
-        let mut reserved_tag_ids = crate::entities::all(&self.doc)
-            .keys()
-            .filter_map(|id| TagId::new(id.to_string()).ok())
+        let mut reserved_tag_ids = entity::records(&self.doc)
+            .iter()
+            .map(EntityRecord::tag_id)
             .collect::<BTreeSet<_>>();
         for reference in &fragment.tags {
             let target = if same_graph && self.require_live_tag(&reference.id).is_ok() {
@@ -1968,9 +1931,9 @@ impl GraphCore {
             .into_iter()
             .map(|(id, name)| (canonical_entity_name(&name), id))
             .collect::<BTreeMap<_, _>>();
-        let mut reserved_page_ids = crate::entities::all(&self.doc)
-            .keys()
-            .filter_map(|id| PageId::new(id.to_string()).ok())
+        let mut reserved_page_ids = entity::records(&self.doc)
+            .iter()
+            .map(EntityRecord::page_id)
             .collect::<BTreeSet<_>>();
         for (id, name) in &new_tags {
             page_names.insert(
@@ -2097,17 +2060,15 @@ impl GraphCore {
         Ok(())
     }
 
-    fn require_page(&self, page_id: &PageId) -> Result<LoroMap, CoreError> {
-        crate::entities::all(&self.doc)
-            .get(page_id.as_str())
-            .and_then(as_map)
+    fn require_page(&self, page_id: &PageId) -> Result<EntityRecord, CoreError> {
+        entity::get(&self.doc, page_id.as_str())
             .ok_or_else(|| CoreError::PageNotFound(page_id.clone()))
     }
 
-    fn require_live_page(&self, page_id: &PageId) -> Result<LoroMap, CoreError> {
+    fn require_live_page(&self, page_id: &PageId) -> Result<EntityRecord, CoreError> {
         let page = self.require_page(page_id)?;
         if bag_contains_key(
-            &crate::entities::root(&page).ensure_mergeable_map(node::PROPERTIES)?,
+            &record_node(&page)?.ensure_mergeable_map(node::PROPERTIES)?,
             &key(builtin::DELETED_AT),
         ) {
             return Err(CoreError::PageDeleted(page_id.clone()));
@@ -2116,24 +2077,17 @@ impl GraphCore {
     }
 
     fn outline(&self, owner: &OutlineOwner) -> Result<LoroTree, CoreError> {
-        let value = self
-            .require_outline_owner(owner)?
-            .get(record::OUTLINE)
-            .ok_or_else(|| CoreError::InvalidHierarchy("owner outline is missing".to_owned()))?;
-        let outline = as_tree(value)
-            .ok_or_else(|| CoreError::InvalidHierarchy("owner outline is invalid".to_owned()))?;
-        outline.enable_fractional_index(0);
-        Ok(outline)
+        record_outline(&self.require_outline_owner(owner)?)
     }
 
-    fn require_outline_owner(&self, owner: &OutlineOwner) -> Result<LoroMap, CoreError> {
+    fn require_outline_owner(&self, owner: &OutlineOwner) -> Result<EntityRecord, CoreError> {
         match owner {
             OutlineOwner::Page { id } => self.require_page(id),
             OutlineOwner::Tag { id } => self.require_tag(id),
         }
     }
 
-    fn require_live_outline_owner(&self, owner: &OutlineOwner) -> Result<LoroMap, CoreError> {
+    fn require_live_outline_owner(&self, owner: &OutlineOwner) -> Result<EntityRecord, CoreError> {
         match owner {
             OutlineOwner::Page { id } => self.require_live_page(id),
             OutlineOwner::Tag { id } => {
@@ -2154,25 +2108,23 @@ impl GraphCore {
     }
 
     fn page_root(&self, page_id: &PageId) -> Result<LoroMap, CoreError> {
-        Ok(crate::entities::root(&self.require_page(page_id)?))
+        record_node(&self.require_page(page_id)?)
     }
 
-    fn require_tag(&self, tag_id: &TagId) -> Result<LoroMap, CoreError> {
-        crate::entities::tags(&self.doc)
-            .get(tag_id.as_str())
-            .and_then(as_map)
+    fn require_tag(&self, tag_id: &TagId) -> Result<EntityRecord, CoreError> {
+        entity::get(&self.doc, tag_id.as_str())
             .ok_or_else(|| CoreError::TagNotFound(tag_id.clone()))
     }
 
-    fn require_live_tag(&self, tag_id: &TagId) -> Result<LoroMap, CoreError> {
+    fn require_live_tag(&self, tag_id: &TagId) -> Result<EntityRecord, CoreError> {
         let tag = self.require_tag(tag_id)?;
         if bag_contains_key(
-            &crate::entities::root(&tag).ensure_mergeable_map(node::PROPERTIES)?,
+            &record_node(&tag)?.ensure_mergeable_map(node::PROPERTIES)?,
             &key(builtin::DELETED_AT),
         ) {
             return Err(CoreError::TagDeleted(tag_id.clone()));
         }
-        if crate::entities::kind(&tag) != domain::EntityKind::Tag {
+        if tag.kind() != EntityKind::Tag {
             return Err(CoreError::TagNotFound(tag_id.clone()));
         }
         Ok(tag)
@@ -2181,9 +2133,9 @@ impl GraphCore {
     fn tag_bag(&self, tag_id: &TagId, name: &str) -> Result<LoroMap, CoreError> {
         let record = self.require_tag(tag_id)?;
         let container = if name == node::PROPERTIES {
-            crate::entities::root(&record)
+            record_node(&record)?
         } else {
-            record
+            record.map().clone()
         };
         Ok(container.ensure_mergeable_map(name)?)
     }
@@ -2345,28 +2297,7 @@ fn rewrite_graph_scoped_query_iris(
     source_graph_id: &GraphId,
     target_graph_id: &GraphId,
 ) -> Result<(), CoreError> {
-    let mut property_bags = Vec::new();
-    crate::entities::all(doc).for_each(|_, value| {
-        let Some(record) = as_map(value) else {
-            return;
-        };
-        for container in [crate::entities::root(&record), record.clone()] {
-            for name in [node::PROPERTIES, record::DEFAULTS] {
-                if let Some(bag) = child_map(&container, name) {
-                    property_bags.push(bag);
-                }
-            }
-        }
-        if let Some(outline) = child_tree(&record, record::OUTLINE) {
-            for node in outline.nodes() {
-                if let Ok(meta) = outline.get_meta(node)
-                    && let Some(bag) = child_map(&meta, node::PROPERTIES)
-                {
-                    property_bags.push(bag);
-                }
-            }
-        }
-    });
+    let property_bags = walk::property_bags(doc);
 
     let replacements = ["page", "block", "tag"]
         .into_iter()
@@ -2386,8 +2317,8 @@ fn rewrite_graph_scoped_query_iris(
         })
         .collect::<Result<Vec<_>, CoreError>>()?;
 
-    for bag in property_bags {
-        let Some(document) = query_document_from_bag(&bag) else {
+    for owned in property_bags {
+        let Some(document) = query_document_from_bag(&owned.bag) else {
             continue;
         };
         rewrite_query_document_iris(&document, &replacements)?;
@@ -2479,41 +2410,13 @@ fn push_query_document(
 /// Graph-default documents are projected once by `project_graph_settings`.
 fn stored_query_documents(doc: &LoroDoc) -> Vec<StoredQueryDocument> {
     let mut documents = Vec::new();
-    crate::entities::all(doc).for_each(|id, value| {
-        let Some(record) = as_map(value) else {
-            return;
-        };
-        let owner = crate::entities::owner(id, &record);
-        let query_owner = match &owner {
-            OutlineOwner::Page { id } => QueryOwner::Page { id: id.clone() },
-            OutlineOwner::Tag { id } => QueryOwner::Tag { tag_id: id.clone() },
-        };
-        if let Some(bag) = crate::entities::root(&record)
-            .get(node::PROPERTIES)
-            .and_then(as_map)
-        {
-            push_query_document(&mut documents, &bag, Some(query_owner));
-        }
-        if let Some(bag) = child_map(&record, record::DEFAULTS) {
-            push_query_document(&mut documents, &bag, None);
-        }
-        if let Some(outline) = child_tree(&record, record::OUTLINE) {
-            for node in outline.nodes() {
-                if let Ok(meta) = outline.get_meta(node)
-                    && let Some(bag) = child_map(&meta, node::PROPERTIES)
-                {
-                    push_query_document(
-                        &mut documents,
-                        &bag,
-                        Some(QueryOwner::Block {
-                            owner: owner.clone(),
-                            id: block_id(node),
-                        }),
-                    );
-                }
-            }
-        }
-    });
+    for owned in walk::property_bags(doc) {
+        push_query_document(
+            &mut documents,
+            &owned.bag,
+            query_owner_from_property_owner(&owned.owner),
+        );
+    }
     documents.sort_by(|a, b| a.owner.cmp(&b.owner));
     documents
 }
@@ -2626,23 +2529,15 @@ fn live_tag_names(doc: &LoroDoc) -> Vec<(TagId, String)> {
 /// Whether a tag reference names a live entity. Projection asks per
 /// reference, so its cost follows the outline rather than the graph.
 fn tag_is_live(doc: &LoroDoc, tag_id: &TagId) -> bool {
-    crate::entities::all(doc)
-        .get(tag_id.as_str())
-        .and_then(as_map)
-        .and_then(|record| {
-            crate::entities::root(&record)
-                .get(node::PROPERTIES)
-                .and_then(as_map)
-        })
+    entity::get(doc, tag_id.as_str())
+        .and_then(|record| record.properties())
         .is_some_and(|properties| !bag_contains_key(&properties, &key(builtin::DELETED_AT)))
 }
 
 /// The directory title of one referenced page, read from that page alone.
 fn page_title(doc: &LoroDoc, page_id: &PageId) -> Option<String> {
-    let page = crate::entities::all(doc)
-        .get(page_id.as_str())
-        .and_then(as_map)?;
-    project_page_header(page_id, &page, doc, &mut ProjectionDiagnostics::default())
+    let page = entity::get(doc, page_id.as_str())?;
+    project_page_header(&page, doc, &mut ProjectionDiagnostics::default())
         .map(|header| header.directory.title)
 }
 
@@ -3683,6 +3578,24 @@ fn project_bag_child(
     }
 }
 
+/// The properties bag of a node that may be missing.
+fn project_node_bag(
+    node: Option<&LoroMap>,
+    owner: Option<&PropertyOwner>,
+    diagnostics: &mut ProjectionDiagnostics,
+) -> (PropertyBag, Vec<String>) {
+    match node {
+        Some(node) => project_bag_child(node, node::PROPERTIES, owner, diagnostics),
+        None => (
+            PropertyBag::new(),
+            vec![format!(
+                "property-bag:{}:missing-or-invalid",
+                node::PROPERTIES
+            )],
+        ),
+    }
+}
+
 fn decode_bag_with_owner(
     map: &LoroMap,
     owner: Option<&PropertyOwner>,
@@ -3849,17 +3762,15 @@ struct ProjectedPageHeader {
 }
 
 fn project_page_header(
-    page_id: &PageId,
-    page: &LoroMap,
+    page: &EntityRecord,
     doc: &LoroDoc,
     diagnostics: &mut ProjectionDiagnostics,
 ) -> Option<ProjectedPageHeader> {
-    let root = crate::entities::root(page);
-    let title = crate::entities::name(page).unwrap_or_default();
-    if crate::entities::kind(page) == domain::EntityKind::Tag {
-        let deleted = root
-            .get(node::PROPERTIES)
-            .and_then(as_map)
+    let page_id = &page.page_id();
+    let title = page.name().unwrap_or_default();
+    if page.kind() == EntityKind::Tag {
+        let deleted = page
+            .properties()
             .is_some_and(|bag| bag_contains_key(&bag, &key(builtin::DELETED_AT)));
         return Some(ProjectedPageHeader {
             directory: PageDirectoryEntry {
@@ -3874,8 +3785,9 @@ fn project_page_header(
     let property_owner = PropertyOwner::Page {
         id: page_id.clone(),
     };
+    let root = page.node();
     let (mut properties, mut issues) =
-        project_bag_child(&root, node::PROPERTIES, Some(&property_owner), diagnostics);
+        project_node_bag(root.as_ref(), Some(&property_owner), diagnostics);
     diagnostics.quarantined.append(&mut issues);
     properties.retain(|entry| {
         if validate_property_target(&entry.key, PropertyTarget::Page).is_ok()
@@ -3906,7 +3818,7 @@ fn project_page_header(
         journal_date,
         deleted,
     };
-    let snapshot = if deleted || crate::entities::kind(page) == domain::EntityKind::Tag {
+    let snapshot = if deleted {
         None
     } else {
         Some(PageSnapshot {
@@ -3914,7 +3826,7 @@ fn project_page_header(
             title,
             properties,
             tags: decode_tag_refs(
-                &root,
+                &root.unwrap_or_else(|| page.map().clone()),
                 &format!("page:{page_id}"),
                 doc,
                 &mut diagnostics.quarantined,
@@ -3929,14 +3841,13 @@ fn project_page_header(
 }
 
 fn page_metadata(
-    page_id: &PageId,
-    page: &LoroMap,
+    page: &EntityRecord,
     doc: &LoroDoc,
     quarantined: &mut Vec<String>,
 ) -> Option<PageSnapshot> {
     let mut diagnostics = ProjectionDiagnostics::default();
-    let snapshot = project_page_header(page_id, page, doc, &mut diagnostics)
-        .and_then(|header| header.snapshot);
+    let snapshot =
+        project_page_header(page, doc, &mut diagnostics).and_then(|header| header.snapshot);
     quarantined.append(&mut diagnostics.quarantined);
     snapshot
 }
@@ -3944,24 +3855,20 @@ fn page_metadata(
 fn page_directory(doc: &LoroDoc, quarantined: &mut Vec<String>) -> Vec<PageDirectoryEntry> {
     let mut diagnostics = ProjectionDiagnostics::default();
     let mut entries = BTreeMap::new();
-    crate::entities::all(doc).for_each(|raw_id, value| {
-        let Ok(page_id) = PageId::new(raw_id) else {
-            diagnostics
-                .quarantined
-                .push(format!("page:{raw_id}:invalid-id"));
-            return;
+    for (raw_id, entry) in entity::entries(doc) {
+        let record = match entry {
+            Ok(record) => record,
+            Err(issue) => {
+                diagnostics
+                    .quarantined
+                    .push(format!("page:{raw_id}:{}", issue.code()));
+                continue;
+            }
         };
-        let Some(page) = as_map(value) else {
-            diagnostics
-                .quarantined
-                .push(format!("page:{raw_id}:not-map"));
-            return;
-        };
-        let Some(header) = project_page_header(&page_id, &page, doc, &mut diagnostics) else {
-            return;
-        };
-        entries.insert(page_id, header.directory);
-    });
+        if let Some(header) = project_page_header(&record, doc, &mut diagnostics) {
+            entries.insert(record.page_id(), header.directory);
+        }
+    }
     quarantined.append(&mut diagnostics.quarantined);
     entries.into_values().collect()
 }
@@ -4040,32 +3947,29 @@ fn materialize_block_content(
 }
 
 fn tag_summaries(doc: &LoroDoc, quarantined: &mut Vec<String>) -> Vec<TagSummary> {
-    let tags = crate::entities::tags(doc);
     let mut snapshots = BTreeMap::new();
-    tags.for_each(|raw_id, value| {
-        let Ok(tag_id) = TagId::new(raw_id) else {
-            quarantined.push(format!("tag:{raw_id}:invalid-id"));
-            return;
-        };
-        let Some(tag) = as_map(value) else {
-            quarantined.push(format!("tag:{raw_id}:not-map"));
-            return;
-        };
-        if let Some(snapshot) = tag_summary(&tag_id, &tag, quarantined) {
-            snapshots.insert(tag_id, snapshot);
+    for record in entity::records_of(doc, EntityKind::Tag) {
+        if let Some(snapshot) = tag_summary(&record, quarantined) {
+            snapshots.insert(record.tag_id(), snapshot);
         }
-    });
+    }
     snapshots.into_values().collect()
 }
 
-fn tag_outline(tag: &LoroMap) -> Result<LoroTree, CoreError> {
-    let value = tag
-        .get(record::OUTLINE)
-        .ok_or_else(|| CoreError::InvalidHierarchy("tag outline is missing".to_owned()))?;
-    let outline = as_tree(value)
-        .ok_or_else(|| CoreError::InvalidHierarchy("tag outline is invalid".to_owned()))?;
+/// A record's outline, ready for fractional-index moves.
+fn record_outline(record: &EntityRecord) -> Result<LoroTree, CoreError> {
+    let outline = record.outline().ok_or_else(|| {
+        CoreError::InvalidHierarchy("owner outline is missing or invalid".to_owned())
+    })?;
     outline.enable_fractional_index(0);
     Ok(outline)
+}
+
+/// The map holding a record's node fields.
+fn record_node(record: &EntityRecord) -> Result<LoroMap, CoreError> {
+    record
+        .node()
+        .ok_or_else(|| CoreError::InvalidHierarchy("document node is missing".to_owned()))
 }
 
 fn tag_snapshots(
@@ -4074,12 +3978,10 @@ fn tag_snapshots(
 ) -> Result<Vec<TagSnapshot>, CoreError> {
     let mut snapshots = Vec::new();
     for summary in tag_summaries(doc, quarantined) {
-        let tag = crate::entities::tags(doc)
-            .get(summary.id.as_str())
-            .and_then(as_map)
+        let tag = entity::get(doc, summary.id.as_str())
             .ok_or_else(|| CoreError::TagNotFound(summary.id.clone()))?;
         let mut blocks = Vec::new();
-        let outline = tag_outline(&tag)?;
+        let outline = record_outline(&tag)?;
         let owner = OutlineOwner::Tag {
             id: summary.id.clone(),
         };
@@ -4102,17 +4004,14 @@ fn tag_snapshot_by_id(
     tag_id: &TagId,
     quarantined: &mut Vec<String>,
 ) -> Result<Option<TagSnapshot>, CoreError> {
-    let tag = crate::entities::tags(doc)
-        .get(tag_id.as_str())
-        .and_then(as_map);
-    let Some(tag) = tag else {
+    let Some(tag) = entity::get(doc, tag_id.as_str()) else {
         return Ok(None);
     };
-    let Some(summary) = tag_summary(tag_id, &tag, quarantined) else {
+    let Some(summary) = tag_summary(&tag, quarantined) else {
         return Ok(None);
     };
     let mut blocks = Vec::new();
-    let outline = tag_outline(&tag)?;
+    let outline = record_outline(&tag)?;
     let owner = OutlineOwner::Tag { id: tag_id.clone() };
     for root in outline.roots() {
         blocks.push(block_snapshot(&outline, root, &owner, doc, quarantined)?);
@@ -4127,14 +4026,14 @@ fn tag_snapshot_by_id(
 }
 
 fn project_tag_summary(
-    tag_id: &TagId,
-    tag: &LoroMap,
+    tag: &EntityRecord,
     diagnostics: &mut ProjectionDiagnostics,
 ) -> Option<TagSummary> {
-    if crate::entities::kind(tag) != domain::EntityKind::Tag {
+    if tag.kind() != EntityKind::Tag {
         return None;
     }
-    let Some(name) = crate::entities::name(tag) else {
+    let tag_id = &tag.tag_id();
+    let Some(name) = tag.name() else {
         diagnostics
             .quarantined
             .push(format!("tag:{tag_id}:missing-name"));
@@ -4143,12 +4042,8 @@ fn project_tag_summary(
     let property_owner = PropertyOwner::Tag {
         tag_id: tag_id.clone(),
     };
-    let (mut properties, mut issues) = project_bag_child(
-        &crate::entities::root(tag),
-        node::PROPERTIES,
-        Some(&property_owner),
-        diagnostics,
-    );
+    let (mut properties, mut issues) =
+        project_node_bag(tag.node().as_ref(), Some(&property_owner), diagnostics);
     diagnostics.quarantined.append(&mut issues);
     if properties.contains_key(builtin::DELETED_AT) {
         return None;
@@ -4158,8 +4053,12 @@ fn project_tag_summary(
     let default_owner = PropertyOwner::TagDefault {
         tag_id: tag_id.clone(),
     };
-    let (mut defaults, mut issues) =
-        project_bag_child(tag, record::DEFAULTS, Some(&default_owner), diagnostics);
+    let (mut defaults, mut issues) = project_bag_child(
+        tag.map(),
+        record::DEFAULTS,
+        Some(&default_owner),
+        diagnostics,
+    );
     diagnostics.quarantined.append(&mut issues);
     defaults.retain(|field| {
         validate_property_write(&field.key, PropertyTarget::TagDefault).is_ok()
@@ -4173,9 +4072,9 @@ fn project_tag_summary(
     })
 }
 
-fn tag_summary(tag_id: &TagId, tag: &LoroMap, quarantined: &mut Vec<String>) -> Option<TagSummary> {
+fn tag_summary(tag: &EntityRecord, quarantined: &mut Vec<String>) -> Option<TagSummary> {
     let mut diagnostics = ProjectionDiagnostics::default();
-    let summary = project_tag_summary(tag_id, tag, &mut diagnostics);
+    let summary = project_tag_summary(tag, &mut diagnostics);
     quarantined.append(&mut diagnostics.quarantined);
     summary
 }

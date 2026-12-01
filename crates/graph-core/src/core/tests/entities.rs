@@ -240,7 +240,7 @@ fn page_roots_and_blocks_share_node_shape_and_tags_are_first_class() {
         .unwrap();
     }
 
-    let page_map = core.require_page(&page()).unwrap();
+    let page_map = core.require_page(&page()).unwrap().map().clone();
     assert!(page_map.get("properties").is_none());
     assert!(page_map.get("defaults").is_some());
     let root = core.page_root(&page()).unwrap();
@@ -253,7 +253,7 @@ fn page_roots_and_blocks_share_node_shape_and_tags_are_first_class() {
         assert!(block_meta.get(field).is_some(), "block lacks {field}");
     }
     assert!(block_meta.get("markdown").is_none());
-    assert!(crate::entities::tags(&core.doc).get(tag.as_str()).is_some());
+    assert!(crate::schema::entity::get(&core.doc, tag.as_str()).is_some());
 
     let snapshot = core.snapshot().unwrap();
     assert_eq!(snapshot.tags[0].id, tag);
@@ -746,7 +746,7 @@ fn clone_snapshot_gets_a_new_graph_identity_without_losing_graph_state() {
     assert!(result.update.is_empty(), "the copied journal day is reused");
 
     let page_map = cloned.require_page(&page()).unwrap();
-    let outline = page_map.get("outline").and_then(as_tree).unwrap();
+    let outline = page_map.outline().unwrap();
     let copied_block = outline.nodes().into_iter().next().unwrap();
     let bag = outline
         .get_meta(copied_block)

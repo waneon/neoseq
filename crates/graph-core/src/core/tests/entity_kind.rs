@@ -248,8 +248,9 @@ fn conversion_merges_with_offline_edits_using_the_old_outline_owner() {
     );
 }
 
-#[test]
-fn legacy_tag_converts_in_place_without_recreating_its_tree() {
+/// A graph holding one schema-7 tag in the legacy `tags` home, whose node
+/// fields live on the record itself.
+fn legacy_graph() -> GraphCore {
     let core = new();
     let record = core
         .doc
@@ -268,9 +269,12 @@ fn legacy_tag_converts_in_place_without_recreating_its_tree() {
         .insert("schema_version", 7_i64)
         .unwrap();
     core.doc.commit();
-    let mut core =
-        GraphCore::from_snapshot(core.graph_id().clone(), 2, &core.export_snapshot().unwrap())
-            .unwrap();
+    GraphCore::from_snapshot(core.graph_id().clone(), 2, &core.export_snapshot().unwrap()).unwrap()
+}
+
+#[test]
+fn legacy_tag_converts_in_place_without_recreating_its_tree() {
+    let mut core = legacy_graph();
     let block = run(
         &mut core,
         Command::InsertBlock {
@@ -283,9 +287,12 @@ fn legacy_tag_converts_in_place_without_recreating_its_tree() {
     .result
     .created_block
     .unwrap();
-    let container = core.require_tag(&tag("legacy")).unwrap().id();
+    let container = core.require_tag(&tag("legacy")).unwrap().container_id();
     convert(&mut core, "legacy", EntityKind::Page);
-    assert_eq!(core.require_page(&id("legacy")).unwrap().id(), container);
+    assert_eq!(
+        core.require_page(&id("legacy")).unwrap().container_id(),
+        container
+    );
     assert_eq!(core.snapshot().unwrap().pages[0].blocks[0].id, block);
     core.finish_recovery().unwrap();
     convert(&mut core, "legacy", EntityKind::Tag);
@@ -301,8 +308,10 @@ fn schema_8_title_reads_from_its_text_until_a_rename_moves_it_to_the_register() 
     page(&mut core, "plan", "Plan");
     let record = core.require_page(&id("plan")).unwrap();
     // The shape a schema-8 writer left: the name only in the root text.
-    record.delete("name").unwrap();
-    crate::entities::root(&record)
+    record.map().delete("name").unwrap();
+    record
+        .node()
+        .unwrap()
         .ensure_mergeable_text("content")
         .unwrap()
         .insert(0, "Old plan")
@@ -325,8 +334,10 @@ fn schema_8_title_reads_from_its_text_until_a_rename_moves_it_to_the_register() 
         },
     );
     let record = core.require_page(&id("plan")).unwrap();
-    assert_eq!(crate::entities::name(&record).as_deref(), Some("New plan"));
-    let text = crate::entities::root(&record)
+    assert_eq!(record.name().as_deref(), Some("New plan"));
+    let text = record
+        .node()
+        .unwrap()
         .ensure_mergeable_text("content")
         .unwrap();
     assert_eq!(text.to_string(), "");
@@ -354,4 +365,165 @@ fn undo_takes_back_edits_but_never_the_journal_day_a_view_opened() {
     // Nothing is left for undo: the journal day was never an edit.
     run(&mut core, Command::Undo);
     assert_eq!(core.snapshot().unwrap().pages.len(), 1);
+}
+
+#[test]
+fn legacy_tag_converted_to_a_page_reads_and_edits_as_a_page() {
+    let mut core = legacy_graph();
+    convert(&mut core, "legacy", EntityKind::Page);
+    page(&mut core, "notes", "Notes");
+    run(
+        &mut core,
+        Command::EnsureTag {
+            tag_id: tag("topic"),
+            name: "Topic".into(),
+        },
+    );
+    let referent = run(
+        &mut core,
+        Command::InsertBlock {
+            owner: OutlineOwner::Page { id: id("notes") },
+            parent: None,
+            index: 0,
+            markdown: String::new(),
+        },
+    )
+    .result
+    .created_block
+    .unwrap();
+    run(
+        &mut core,
+        Command::SpliceBlockContent {
+            owner: OutlineOwner::Page { id: id("notes") },
+            block_id: referent,
+            index: 0,
+            delete: 0,
+            insert: vec![InlineContent::PageReference {
+                page_id: id("legacy"),
+            }],
+        },
+    );
+    run(
+        &mut core,
+        Command::RenamePage {
+            page_id: id("legacy"),
+            title: "Renamed".into(),
+        },
+    );
+    run(
+        &mut core,
+        Command::AddTag {
+            entity: EntityId::Page { id: id("legacy") },
+            tag_id: tag("topic"),
+        },
+    );
+    run(
+        &mut core,
+        Command::SetProperty {
+            owner: PropertyOwner::Page { id: id("legacy") },
+            key: key("user.status"),
+            value: PropertyValue::String("open".into()),
+        },
+    );
+
+    let snapshot = core.snapshot().unwrap();
+    assert_eq!(snapshot.tags.len(), 1, "only the new tag is a tag");
+    let legacy = snapshot
+        .pages
+        .iter()
+        .find(|page| page.id == id("legacy"))
+        .unwrap();
+    assert_eq!(legacy.title, "Renamed");
+    assert_eq!(legacy.tags, [tag("topic")]);
+    assert_eq!(
+        legacy.properties.get("user.status").unwrap().values,
+        [PropertyValue::String("open".into())]
+    );
+    assert_eq!(
+        legacy.properties.get("builtin.page-kind").unwrap().values,
+        [PropertyValue::String("regular".into())]
+    );
+    let notes = snapshot
+        .pages
+        .iter()
+        .find(|page| page.id == id("notes"))
+        .unwrap();
+    assert_eq!(notes.blocks[0].markdown, "[[Renamed]]");
+
+    run(
+        &mut core,
+        Command::DeletePage {
+            page_id: id("legacy"),
+        },
+    );
+    assert!(
+        core.snapshot()
+            .unwrap()
+            .page_directory
+            .iter()
+            .any(|entry| entry.id == id("legacy") && entry.deleted)
+    );
+    run(
+        &mut core,
+        Command::RestorePage {
+            page_id: id("legacy"),
+        },
+    );
+    let reopened =
+        GraphCore::from_snapshot(core.graph_id().clone(), 3, &core.export_snapshot().unwrap())
+            .unwrap();
+    assert_eq!(reopened.snapshot().unwrap(), core.snapshot().unwrap());
+    assert!(
+        reopened
+            .snapshot()
+            .unwrap()
+            .pages
+            .iter()
+            .any(|page| page.id == id("legacy") && page.title == "Renamed")
+    );
+}
+
+#[test]
+fn a_record_layout_must_match_its_storage_home() {
+    let core = legacy_graph();
+    let room = crate::server::ServerGraph::from_checkpoint(
+        core.graph_id().clone(),
+        9,
+        &core.export_snapshot().unwrap(),
+    )
+    .unwrap();
+    let forge = |edit: &dyn Fn(&loro::LoroDoc)| {
+        let doc = crate::schema::doc::fork(&core.doc).unwrap();
+        doc.set_peer_id(77).unwrap();
+        let before = doc.oplog_vv();
+        edit(&doc);
+        doc.commit();
+        doc.export(loro::ExportMode::updates(&before)).unwrap()
+    };
+    // A page layout inside the legacy tag home: validation used to read the
+    // record-level fields while projection read the root map.
+    let rooted_tag = forge(&|doc| {
+        let record = doc.get_map("tags").ensure_mergeable_map("legacy").unwrap();
+        let root = record.ensure_mergeable_map("root").unwrap();
+        root.ensure_mergeable_map("properties")
+            .unwrap()
+            .insert("user.bad", "not a field")
+            .unwrap();
+    });
+    assert!(core.validate_remote(&rooted_tag).is_err());
+    assert!(room.clone().admit_update(&rooted_tag).is_err());
+
+    // The legacy layout outside the legacy tag home.
+    let rootless_page = forge(&|doc| {
+        let record = doc
+            .get_map("entities")
+            .ensure_mergeable_map("stray")
+            .unwrap();
+        record.insert("name", "Stray").unwrap();
+        record.ensure_mergeable_map("defaults").unwrap();
+        initialize_lifecycle(&record.ensure_mergeable_map("properties").unwrap(), "t0").unwrap();
+        record.ensure_mergeable_tree("outline").unwrap();
+    });
+    assert!(core.validate_remote(&rootless_page).is_err());
+    assert!(room.clone().admit_update(&rootless_page).is_err());
 }

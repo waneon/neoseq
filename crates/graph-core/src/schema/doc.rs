@@ -6,8 +6,8 @@
 //! batch rehearsal all observe the same behavior.
 
 use super::{
-    keys::{inline, meta, record, root, settings},
-    raw::{as_map, child_tree},
+    entity,
+    keys::{inline, meta, root, settings},
 };
 use crate::core::CoreError;
 use domain::{GraphId, SCHEMA_VERSION};
@@ -68,21 +68,20 @@ fn configure(doc: &LoroDoc, peer_id: u64) -> Result<(), CoreError> {
 /// it is applied to every outline the document holds now; outlines that
 /// arrive later are enabled when they are first written.
 pub(crate) fn enable_outlines(doc: &LoroDoc) {
-    let mut outlines = Vec::new();
-    crate::entities::all(doc).for_each(|_, value| {
-        if let Some(outline) = as_map(value).and_then(|record| child_tree(&record, record::OUTLINE))
-        {
-            outlines.push(outline);
+    for record in entity::records(doc) {
+        if let Some(outline) = record.outline() {
+            outline.enable_fractional_index(0);
         }
-    });
-    for outline in outlines {
-        outline.enable_fractional_index(0);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::schema::{
+        keys::record,
+        raw::{as_map, child_tree},
+    };
     use loro::{LoroValue, TextDelta};
 
     /// Types after the leading page reference and reports whether the

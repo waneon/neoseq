@@ -7,6 +7,7 @@
 use crate::core::CoreError;
 use crate::schema::{
     doc::GRAPH_SETTINGS_SCHEMA_VERSION,
+    entity::{EntityRecord, KindRegister, Layout, RecordIssue},
     keys::{builtin, field, inline, meta, node, query_doc, record, root, settings},
     raw::{as_string, child_map, map_bool, map_i64, map_string, map_u32},
 };
@@ -48,7 +49,7 @@ pub(crate) enum StoredPlanState {
 pub(crate) fn validate_causal_document(doc: &LoroDoc, graph_id: &GraphId) -> Result<(), CoreError> {
     validate_metadata(doc, graph_id)?;
     let homes = Homes::new(doc);
-    for (home, records) in root::HOMES.iter().zip(&homes.0) {
+    for (home, records) in root::HOMES.into_iter().zip(&homes.0) {
         for raw_id in records.keys() {
             homes.require_single(&raw_id)?;
             validate_document(home, &raw_id, records, &homes, true)?;
@@ -189,24 +190,13 @@ pub(crate) fn validate_causal_changes(
         if changes.documents.contains(&(*home, raw_id.clone())) {
             continue;
         }
-        let record = required_map(
-            doc.get_map(*home).get(raw_id),
-            &format!("document {raw_id}"),
-        )?;
+        let record = require_record(raw_id, &doc.get_map(*home))?;
         let outline = required_child_tree(
-            &record,
+            record.map(),
             record::OUTLINE,
             &format!("{home} {raw_id} outline"),
         )?;
-        let owner = format!(
-            "{}:{raw_id}",
-            if *home == root::LEGACY_TAGS {
-                "tag"
-            } else {
-                "page"
-            }
-        );
-        validate_outline_node(&outline, *node, &homes, &owner)?;
+        validate_outline_node(&outline, *node, &homes, &owner_label(&record))?;
     }
     Ok(())
 }
@@ -243,29 +233,32 @@ impl Homes {
 
 /// One document record; `with_outline` also validates every block.
 fn validate_document(
-    home: &str,
+    home: &'static str,
     raw_id: &str,
     records: &LoroMap,
     homes: &Homes,
     with_outline: bool,
 ) -> Result<(), CoreError> {
-    let (outline, owner) = if home == root::LEGACY_TAGS {
-        let tag_id = TagId::new(raw_id.to_string())
-            .map_err(|_| invalid(format!("tag id is invalid: {raw_id}")))?;
-        let tag = required_map(records.get(raw_id), &format!("tag {tag_id}"))?;
-        validate_entity_fields(&tag)?;
-        (validate_tag_header(&tag_id, &tag)?, format!("tag:{tag_id}"))
+    let record = require_record(raw_id, records)?;
+    validate_entity_fields(&record)?;
+    // Only the schema-7 tag home holds the legacy layout, and it holds nothing
+    // else; every later home writes the page layout.
+    let expected = if home == root::LEGACY_TAGS {
+        Layout::LegacyTag
     } else {
-        let page_id = PageId::new(raw_id.to_string())
-            .map_err(|_| invalid(format!("page id is invalid: {raw_id}")))?;
-        let page = required_map(records.get(raw_id), &format!("page {page_id}"))?;
-        validate_entity_fields(&page)?;
-        (
-            validate_page_header(&page_id, &page)?,
-            format!("page:{page_id}"),
-        )
+        Layout::Page
+    };
+    if record.layout() != expected {
+        return Err(invalid(format!(
+            "document {raw_id} layout does not match its storage home"
+        )));
+    }
+    let outline = match expected {
+        Layout::Page => validate_page_header(&record.page_id(), record.map())?,
+        Layout::LegacyTag => validate_tag_header(&record.tag_id(), record.map())?,
     };
     if with_outline {
+        let owner = owner_label(&record);
         for node in outline.nodes() {
             validate_outline_node(&outline, node, homes, &owner)?;
         }
@@ -273,14 +266,29 @@ fn validate_document(
     Ok(())
 }
 
+fn require_record(raw_id: &str, records: &LoroMap) -> Result<EntityRecord, CoreError> {
+    let value = records
+        .get(raw_id)
+        .ok_or_else(|| invalid(format!("document {raw_id} is missing or not a map")))?;
+    EntityRecord::decode(raw_id, value).map_err(|issue| match issue {
+        RecordIssue::InvalidId => invalid(format!("document id is invalid: {raw_id}")),
+        RecordIssue::NotMap => invalid(format!("document {raw_id} is missing or not a map")),
+    })
+}
+
+fn owner_label(record: &EntityRecord) -> String {
+    match record.layout() {
+        Layout::Page => format!("page:{}", record.id()),
+        Layout::LegacyTag => format!("tag:{}", record.id()),
+    }
+}
+
 /// The kind register and defaults any home may carry after a conversion.
-fn validate_entity_fields(record: &LoroMap) -> Result<(), CoreError> {
-    if let Some(value) = record.get(record::KIND)
-        && !matches!(value, ValueOrContainer::Value(LoroValue::String(value)) if value.as_ref() == record::KIND_PAGE || value.as_ref() == record::KIND_TAG)
-    {
+fn validate_entity_fields(record: &EntityRecord) -> Result<(), CoreError> {
+    if record.kind_register() == KindRegister::Invalid {
         return Err(invalid("invalid document kind or defaults".into()));
     }
-    if let Some(value) = record.get(record::DEFAULTS) {
+    if let Some(value) = record.map().get(record::DEFAULTS) {
         required_map(Some(value), "document defaults")
             .and_then(|bag| validate_property_bag(&bag, "document defaults"))
             .map_err(|_| invalid("invalid document kind or defaults".into()))?;
@@ -360,6 +368,11 @@ fn validate_tag_header(tag_id: &TagId, tag: &LoroMap) -> Result<LoroTree, CoreEr
     validate_property_bag(&properties, &format!("tag {tag_id} properties"))?;
     validate_property_bag(&defaults, &format!("tag {tag_id} defaults"))?;
     let deleted = validate_lifecycle(&properties, true, &format!("tag {tag_id}"))?;
+    // A conversion to a page adds the node's tag references in place.
+    if let Some(value) = tag.get(node::TAG_REFS) {
+        let tag_refs = required_map(Some(value), &format!("tag {tag_id} tag references"))?;
+        validate_tag_references(&tag_refs, &format!("tag {tag_id}"))?;
+    }
     validate_entity_name(&name, "tag", !deleted, true)?;
     required_child_tree(tag, record::OUTLINE, &format!("tag {tag_id} outline"))
 }
