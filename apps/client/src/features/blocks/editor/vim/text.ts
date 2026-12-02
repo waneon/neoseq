@@ -111,15 +111,18 @@ export function stepRight(value: string, position: number, reach: CaretReach): n
   return Math.min(lastCaret(value, position, reach), nextBoundary(value, position));
 }
 
-function clampNormalColumn(value: string, start: number, column: number): number {
-  const end = lineEnd(value, start);
-  const target = Math.min(start + column, end);
-  return target === end && end > start ? previousBoundary(value, end) : target;
+/**
+ * The Normal caret nearest `position`: on its line, and on a grapheme unless
+ * the line is empty. Every Normal caret the engine places passes through here.
+ */
+export function normalCaret(value: string, position: number): number {
+  const clamped = Math.max(0, Math.min(position, value.length));
+  return Math.min(clamped, lastCaret(value, clamped, "last-grapheme"));
 }
 
 /** The Normal caret at `column` of the line starting at `start`. */
 export function caretAtColumn(value: string, start: number, column: number): number {
-  return clampNormalColumn(value, start, column);
+  return normalCaret(value, Math.min(start + column, lineEnd(value, start)));
 }
 
 export function caretForVerticalEntry(value: string, direction: -1 | 1, column: number): number {
@@ -127,8 +130,7 @@ export function caretForVerticalEntry(value: string, direction: -1 | 1, column: 
   return caretAtColumn(value, start, column);
 }
 
+/** Where a Normal caret rests after an edit left it at `position`. */
 export function normalCaretAfterEdit(value: string, position: number): number {
-  if (value.length === 0) return 0;
-  if (position < value.length) return position;
-  return previousBoundary(value, value.length);
+  return normalCaret(value, position);
 }
