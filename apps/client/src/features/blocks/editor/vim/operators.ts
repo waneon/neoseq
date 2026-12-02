@@ -1,0 +1,104 @@
+// Operators: the pending state after `d`, `c`, `>` or `<`, and what completes it.
+
+import { editEffect, editing, handled, surfaceEffect, type VimInterpretation } from "./effects";
+import { commandCount, countDigit, type VimKey } from "./keys";
+import { delegatedWordMotion, motionFor, motionRange } from "./motions";
+import {
+  caretOf,
+  insertState,
+  normalState,
+  type VimOperator,
+  type VimSnapshot,
+  type VimState,
+} from "./state";
+import { wordObjectRange } from "./text-objects";
+
+const OPERATOR_KEYS: Record<string, VimOperator> = {
+  d: "delete",
+  c: "change",
+  ">": "indent",
+  "<": "outdent",
+};
+
+/** The operator `key` starts in Normal mode and repeats to act linewise. */
+export function operatorForKey(key: string): VimOperator | null {
+  return OPERATOR_KEYS[key] ?? null;
+}
+
+type TextOperator = "delete" | "change";
+
+function isTextOperator(operator: VimOperator | null): operator is TextOperator {
+  return operator === "delete" || operator === "change";
+}
+
+/** Apply a text operator to `from..to`; delete stays in Normal, change enters Insert. */
+export function applyTextOperator(
+  operator: TextOperator,
+  snapshot: VimSnapshot,
+  range: { from: number; to: number } | null,
+): VimInterpretation {
+  if (!range || range.from === range.to) return handled(normalState());
+  const changing = operator === "change";
+  return editing(snapshot, changing ? insertState() : normalState(), [
+    editEffect(snapshot, range.from, range.to, "", changing),
+  ]);
+}
+
+/** `dd`, `cc`, `>>` and `<<`: the operator applied to whole units. */
+function linewise(operator: VimOperator, snapshot: VimSnapshot, count: number): VimInterpretation {
+  switch (operator) {
+    case "delete":
+      return editing(snapshot, normalState(), [surfaceEffect({ type: "delete-unit", count })]);
+    case "change":
+      return editing(snapshot, insertState(), [
+        editEffect(snapshot, 0, snapshot.value.length, "", true),
+      ]);
+    case "indent":
+    case "outdent":
+      return editing(snapshot, normalState(), [surfaceEffect({ type: operator, count })]);
+  }
+}
+
+export function interpretOperator(
+  state: VimState,
+  snapshot: VimSnapshot,
+  key: VimKey,
+): VimInterpretation {
+  const counted = countDigit(state, key);
+  if (counted) return handled(counted);
+  const { operator } = state;
+  const count = commandCount(state);
+
+  if (
+    isTextOperator(operator) &&
+    state.textObject === null &&
+    (key.key === "i" || key.key === "a")
+  ) {
+    return handled({ ...state, textObject: key.key === "i" ? "inner" : "around" });
+  }
+  if (state.textObject !== null) {
+    if (!isTextOperator(operator) || key.key !== "w") return handled(normalState());
+    return applyTextOperator(
+      operator,
+      snapshot,
+      wordObjectRange(snapshot.value, caretOf(snapshot), state.textObject, count),
+    );
+  }
+  if (operator !== null && operatorForKey(key.key) === operator) {
+    return linewise(operator, snapshot, count);
+  }
+  if (!isTextOperator(operator)) return handled(normalState());
+
+  const delegated = delegatedWordMotion(snapshot, key.key, count, operator);
+  if (delegated) {
+    return editing(snapshot, operator === "change" ? insertState() : normalState(), [delegated]);
+  }
+  const caret = caretOf(snapshot);
+  const motion = motionFor(snapshot.value, caret, key.key, count, state.desiredColumn);
+  if (!motion || motion.kind === "surface") return handled(normalState());
+  return applyTextOperator(
+    operator,
+    snapshot,
+    motionRange(snapshot.value, caret, motion.position, motion.inclusive),
+  );
+}
