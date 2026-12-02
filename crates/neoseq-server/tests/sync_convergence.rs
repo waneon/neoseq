@@ -1,7 +1,7 @@
 mod support;
 
 use domain::GraphId;
-use neoseq_server::{CommitOutcome, GraphStore, RoomConfig};
+use neoseq_server::{CommitOutcome, RoomConfig, UpdateLog};
 use support::*;
 use sync_protocol::{Limits, WelcomePayload};
 

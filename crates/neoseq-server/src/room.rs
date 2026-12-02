@@ -1,7 +1,7 @@
 use crate::{
     access::{GraphAction, Membership},
     metrics::Metrics,
-    store::{CommitOutcome, GraphStore, StoreError},
+    store::{CommitOutcome, RoomStore, StoreError},
 };
 use domain::GraphId;
 use graph_core::{SCHEMA_VERSION, server::ServerGraph};
@@ -111,14 +111,14 @@ pub struct GraphCheckpoint {
 }
 
 pub struct RoomManager {
-    store: Arc<dyn GraphStore>,
+    store: Arc<dyn RoomStore>,
     config: RoomConfig,
     metrics: Arc<Metrics>,
     rooms: Mutex<HashMap<GraphId, Arc<RoomSlot>>>,
 }
 
 impl RoomManager {
-    pub fn new(store: Arc<dyn GraphStore>, config: RoomConfig, metrics: Arc<Metrics>) -> Self {
+    pub fn new(store: Arc<dyn RoomStore>, config: RoomConfig, metrics: Arc<Metrics>) -> Self {
         Self {
             store,
             config,

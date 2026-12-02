@@ -2,9 +2,9 @@ use domain::GraphId;
 use futures_util::{SinkExt, StreamExt};
 use graph_core::{GraphCore, SCHEMA_VERSION};
 use neoseq_server::{
-    AccountPatch, AccountStatus, AppState, CommitOutcome, CreateGraphOutcome, GraphAdmin,
-    GraphRole, GraphStore, IdentityService, Metrics, NewGraph, PgIdentity, PgStore, RoomConfig,
-    ServerRole, SessionPurpose, StoreError, router,
+    AccountPatch, AccountStatus, AppState, CommitOutcome, CreateGraphOutcome, GraphCatalog,
+    GraphRole, IdentityService, MembershipStore, Metrics, NewGraph, PgIdentity, PgStore,
+    RoomConfig, ServerRole, SessionPurpose, StoreError, UpdateLog, router,
 };
 use std::{
     sync::Arc,

@@ -3,8 +3,8 @@ use domain::GraphId;
 use graph_core::checksum;
 use neoseq_server::access::{GraphAction, GraphRole, GraphStatus, Membership, MembershipChange};
 use neoseq_server::store::{
-    CommitOutcome, CreateGraphOutcome, GraphAdmin, GraphListing, GraphLoad, GraphStore,
-    MembershipListing, NewGraph, StoreError, StoredCheckpoint, StoredUpdate,
+    CommitOutcome, CreateGraphOutcome, GraphCatalog, GraphListing, GraphLoad, MembershipListing,
+    MembershipStore, NewGraph, Store, StoreError, StoredCheckpoint, StoredUpdate, UpdateLog,
 };
 use std::{
     collections::HashMap,
@@ -218,7 +218,7 @@ fn authorize_administrator(graph: &MemoryGraph, account_id: &str) -> Result<(), 
 }
 
 #[async_trait]
-impl GraphStore for MemoryStore {
+impl Store for MemoryStore {
     async fn ready(&self) -> Result<(), StoreError> {
         if self.inner.lock().expect("memory store mutex").available {
             Ok(())
@@ -226,7 +226,10 @@ impl GraphStore for MemoryStore {
             Err(StoreError::Unavailable("injected outage"))
         }
     }
+}
 
+#[async_trait]
+impl MembershipStore for MemoryStore {
     async fn authorize(
         &self,
         graph_id: &GraphId,
@@ -250,6 +253,89 @@ impl GraphStore for MemoryStore {
         })
     }
 
+    async fn list_memberships(
+        &self,
+        graph_id: &GraphId,
+    ) -> Result<Vec<MembershipListing>, StoreError> {
+        let state = self.inner.lock().expect("memory store mutex");
+        let graph = state.graphs.get(graph_id).ok_or(StoreError::AccessDenied)?;
+        let mut memberships = graph
+            .memberships
+            .iter()
+            .filter_map(|(account_id, membership)| {
+                (!membership.revoked).then_some(MembershipListing {
+                    account_id: account_id.clone(),
+                    role: membership.role,
+                    version: membership.version,
+                })
+            })
+            .collect::<Vec<_>>();
+        memberships.sort_by(|left, right| left.account_id.cmp(&right.account_id));
+        Ok(memberships)
+    }
+
+    async fn grant_membership(
+        &self,
+        graph_id: &GraphId,
+        actor_account_id: &str,
+        account_id: &str,
+        role: GraphRole,
+    ) -> Result<u64, StoreError> {
+        let change = MembershipChange::Grant(role);
+        change.check(None)?;
+        let mut state = self.inner.lock().expect("memory store mutex");
+        if !state.available {
+            return Err(StoreError::Unavailable("injected outage"));
+        }
+        let graph = state
+            .graphs
+            .get_mut(graph_id)
+            .ok_or(StoreError::AccessDenied)?;
+        authorize_administrator(graph, actor_account_id)?;
+        change.check(active_role(graph, account_id))?;
+        graph.membership_version += 1;
+        let version = graph.membership_version;
+        graph.memberships.insert(
+            account_id.to_owned(),
+            MemoryMembership {
+                role,
+                version,
+                revoked: false,
+            },
+        );
+        Ok(version)
+    }
+
+    async fn revoke_membership(
+        &self,
+        graph_id: &GraphId,
+        actor_account_id: &str,
+        account_id: &str,
+    ) -> Result<u64, StoreError> {
+        let mut state = self.inner.lock().expect("memory store mutex");
+        if !state.available {
+            return Err(StoreError::Unavailable("injected outage"));
+        }
+        let graph = state
+            .graphs
+            .get_mut(graph_id)
+            .ok_or(StoreError::AccessDenied)?;
+        authorize_administrator(graph, actor_account_id)?;
+        MembershipChange::Revoke.check(active_role(graph, account_id))?;
+        graph.membership_version += 1;
+        let version = graph.membership_version;
+        let target = graph
+            .memberships
+            .get_mut(account_id)
+            .expect("active target membership was checked");
+        target.version = version;
+        target.revoked = true;
+        Ok(version)
+    }
+}
+
+#[async_trait]
+impl UpdateLog for MemoryStore {
     async fn load_graph(&self, graph_id: &GraphId) -> Result<GraphLoad, StoreError> {
         let state = self.inner.lock().expect("memory store mutex");
         if !state.available {
@@ -391,22 +477,7 @@ impl GraphStore for MemoryStore {
 }
 
 #[async_trait]
-impl GraphAdmin for MemoryStore {
-    async fn delete_graph(
-        &self,
-        graph_id: &GraphId,
-        actor_account_id: &str,
-    ) -> Result<(), StoreError> {
-        let mut state = self.inner.lock().expect("memory store mutex");
-        if !state.available {
-            return Err(StoreError::Unavailable("injected outage"));
-        }
-        let graph = state.graphs.get(graph_id).ok_or(StoreError::AccessDenied)?;
-        authorize_administrator(graph, actor_account_id)?;
-        state.graphs.remove(graph_id);
-        Ok(())
-    }
-
+impl GraphCatalog for MemoryStore {
     async fn create_graph(&self, graph: NewGraph<'_>) -> Result<CreateGraphOutcome, StoreError> {
         let mut state = self.inner.lock().expect("memory store mutex");
         if let Some(existing) = state.graphs.get(graph.graph_id) {
@@ -458,6 +529,21 @@ impl GraphAdmin for MemoryStore {
         Ok(CreateGraphOutcome::Created)
     }
 
+    async fn delete_graph(
+        &self,
+        graph_id: &GraphId,
+        actor_account_id: &str,
+    ) -> Result<(), StoreError> {
+        let mut state = self.inner.lock().expect("memory store mutex");
+        if !state.available {
+            return Err(StoreError::Unavailable("injected outage"));
+        }
+        let graph = state.graphs.get(graph_id).ok_or(StoreError::AccessDenied)?;
+        authorize_administrator(graph, actor_account_id)?;
+        state.graphs.remove(graph_id);
+        Ok(())
+    }
+
     async fn list_graphs(&self, account_id: &str) -> Result<Vec<GraphListing>, StoreError> {
         let state = self.inner.lock().expect("memory store mutex");
         let mut graphs = state
@@ -478,85 +564,5 @@ impl GraphAdmin for MemoryStore {
             .collect::<Vec<_>>();
         graphs.sort_by(|left, right| left.graph_id.cmp(&right.graph_id));
         Ok(graphs)
-    }
-
-    async fn list_memberships(
-        &self,
-        graph_id: &GraphId,
-    ) -> Result<Vec<MembershipListing>, StoreError> {
-        let state = self.inner.lock().expect("memory store mutex");
-        let graph = state.graphs.get(graph_id).ok_or(StoreError::AccessDenied)?;
-        let mut memberships = graph
-            .memberships
-            .iter()
-            .filter_map(|(account_id, membership)| {
-                (!membership.revoked).then_some(MembershipListing {
-                    account_id: account_id.clone(),
-                    role: membership.role,
-                    version: membership.version,
-                })
-            })
-            .collect::<Vec<_>>();
-        memberships.sort_by(|left, right| left.account_id.cmp(&right.account_id));
-        Ok(memberships)
-    }
-
-    async fn grant_membership(
-        &self,
-        graph_id: &GraphId,
-        actor_account_id: &str,
-        account_id: &str,
-        role: GraphRole,
-    ) -> Result<u64, StoreError> {
-        let change = MembershipChange::Grant(role);
-        change.check(None)?;
-        let mut state = self.inner.lock().expect("memory store mutex");
-        if !state.available {
-            return Err(StoreError::Unavailable("injected outage"));
-        }
-        let graph = state
-            .graphs
-            .get_mut(graph_id)
-            .ok_or(StoreError::AccessDenied)?;
-        authorize_administrator(graph, actor_account_id)?;
-        change.check(active_role(graph, account_id))?;
-        graph.membership_version += 1;
-        let version = graph.membership_version;
-        graph.memberships.insert(
-            account_id.to_owned(),
-            MemoryMembership {
-                role,
-                version,
-                revoked: false,
-            },
-        );
-        Ok(version)
-    }
-
-    async fn revoke_membership(
-        &self,
-        graph_id: &GraphId,
-        actor_account_id: &str,
-        account_id: &str,
-    ) -> Result<u64, StoreError> {
-        let mut state = self.inner.lock().expect("memory store mutex");
-        if !state.available {
-            return Err(StoreError::Unavailable("injected outage"));
-        }
-        let graph = state
-            .graphs
-            .get_mut(graph_id)
-            .ok_or(StoreError::AccessDenied)?;
-        authorize_administrator(graph, actor_account_id)?;
-        MembershipChange::Revoke.check(active_role(graph, account_id))?;
-        graph.membership_version += 1;
-        let version = graph.membership_version;
-        let target = graph
-            .memberships
-            .get_mut(account_id)
-            .expect("active target membership was checked");
-        target.version = version;
-        target.revoked = true;
-        Ok(version)
     }
 }

@@ -6,7 +6,7 @@ use crate::{
     },
     metrics::Metrics,
     room::{RoomConfig, RoomConnection, RoomError, RoomManager},
-    store::{CreateGraphOutcome, GraphAdmin, GraphStore, NewGraph, StoreError},
+    store::{CreateGraphOutcome, NewGraph, RoomStore, Store, StoreError},
 };
 use axum::{
     Json, Router,
@@ -45,7 +45,7 @@ const CHECKPOINT_CHECKSUM_HEADER: &str = "x-neoseq-checkpoint-checksum";
 #[derive(Clone)]
 pub struct AppState {
     rooms: Arc<RoomManager>,
-    store: Arc<dyn GraphAdmin>,
+    store: Arc<dyn Store>,
     identity: Arc<dyn IdentityService>,
     pub metrics: Arc<Metrics>,
     connections: Arc<Semaphore>,
@@ -57,14 +57,14 @@ impl AppState {
     /// Composes HTTP administration and live rooms from one backend instance so
     /// both paths necessarily observe the same durable graph state.
     pub fn new(
-        store: Arc<dyn GraphAdmin>,
+        store: Arc<dyn Store>,
         identity: Arc<dyn IdentityService>,
         metrics: Arc<Metrics>,
         room_config: RoomConfig,
         max_connections: usize,
         membership_recheck: Duration,
     ) -> Self {
-        let room_store: Arc<dyn GraphStore> = store.clone();
+        let room_store: Arc<dyn RoomStore> = store.clone();
         Self {
             rooms: Arc::new(RoomManager::new(room_store, room_config, metrics.clone())),
             store,

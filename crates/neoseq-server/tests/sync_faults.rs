@@ -1,7 +1,7 @@
 mod support;
 
 use domain::GraphId;
-use neoseq_server::{CommitOutcome, GraphStore, RoomConfig, RoomError, StoreError};
+use neoseq_server::{CommitOutcome, RoomConfig, RoomError, StoreError, UpdateLog};
 use support::memory_store::FaultPoint;
 use support::*;
 use sync_protocol::{Limits, Message};

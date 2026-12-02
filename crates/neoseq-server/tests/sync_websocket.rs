@@ -5,7 +5,9 @@ use domain::{Command, CommandEnvelope, CommandId, GraphId, OutlineOwner, PageId}
 use futures_util::{SinkExt, StreamExt};
 use graph_core::GraphCore;
 use http_body_util::BodyExt;
-use neoseq_server::{AppState, GraphAdmin, GraphRole, GraphStore, RoomConfig, StoreError, router};
+use neoseq_server::{
+    AppState, GraphCatalog, GraphRole, MembershipStore, RoomConfig, StoreError, UpdateLog, router,
+};
 use std::{sync::Arc, time::Duration};
 use support::*;
 use sync_protocol::{

@@ -15,7 +15,7 @@ pub use auth::{
 pub use metrics::Metrics;
 pub use room::{RoomConfig, RoomConnection, RoomError, RoomManager};
 pub use store::{
-    CommitOutcome, CreateGraphOutcome, GraphAdmin, GraphListing, GraphLoad, GraphStore,
-    MembershipListing, NewGraph, PgStore, StoreError,
+    CommitOutcome, CreateGraphOutcome, GraphCatalog, GraphListing, GraphLoad, MembershipListing,
+    MembershipStore, NewGraph, PgStore, RoomStore, Store, StoreError, UpdateLog,
 };
 pub use web::{AppState, router};
