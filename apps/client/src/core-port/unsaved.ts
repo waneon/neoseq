@@ -47,3 +47,66 @@ export function readUnsaved(repositoryId: string, graphId: string): UnsavedEdit[
 export function forgetUnsaved(repositoryId: string, graphId: string): void {
   keepUnsaved(repositoryId, graphId, []);
 }
+
+/**
+ * One graph's kept input in this tab. Editors register what they hold; while
+ * the ledger is attached, a hiding page keeps it, and a page that comes back
+ * forgets it again because its editors are still saving it. What a previous
+ * page kept is handed out once, the first time this tab may write.
+ */
+export class UnsavedLedger {
+  private readonly sources = new Set<() => UnsavedEdit[]>();
+  /** Whether storage holds this page's own input, kept when it last hid. */
+  private kept = false;
+  private handedOut = false;
+
+  constructor(
+    private readonly repositoryId: string,
+    private readonly graphId: string,
+    /** Whether this tab may change the graph, and so has input of its own. */
+    private readonly writable: () => boolean,
+  ) {}
+
+  /** Registers a source; it is read synchronously when the page hides. */
+  add(source: () => UnsavedEdit[]): () => void {
+    this.sources.add(source);
+    return () => this.sources.delete(source);
+  }
+
+  attach(): void {
+    window.addEventListener("pagehide", this.keep);
+    document.addEventListener("visibilitychange", this.visibilityChanged);
+  }
+
+  detach(): void {
+    window.removeEventListener("pagehide", this.keep);
+    document.removeEventListener("visibilitychange", this.visibilityChanged);
+  }
+
+  /** What a previous page kept, the first time it is asked; nothing after. */
+  takeKept(): UnsavedEdit[] {
+    if (this.handedOut) return [];
+    this.handedOut = true;
+    return readUnsaved(this.repositoryId, this.graphId);
+  }
+
+  /** Drops kept input once it has been replayed. */
+  forgetKept(): void {
+    forgetUnsaved(this.repositoryId, this.graphId);
+  }
+
+  private keep = (): void => {
+    if (!this.writable()) return;
+    const edits = [...this.sources].flatMap((source) => source());
+    keepUnsaved(this.repositoryId, this.graphId, edits);
+    this.kept = edits.length > 0;
+  };
+
+  private visibilityChanged = (): void => {
+    if (document.visibilityState === "hidden") this.keep();
+    else if (this.kept) {
+      forgetUnsaved(this.repositoryId, this.graphId);
+      this.kept = false;
+    }
+  };
+}

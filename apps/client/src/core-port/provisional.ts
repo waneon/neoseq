@@ -32,6 +32,8 @@ export class ProvisionalBlocks {
   private readonly waiting = new Map<string, Array<(id: string | null) => void>>();
   private readonly listeners = new Set<(id: string, created: string) => void>();
   private readonly announced = new Set<string>();
+  /** Created reservations the next published snapshot first contains. */
+  private unannounced: string[] = [];
 
   reserve(): string {
     this.sequence += 1;
@@ -58,16 +60,29 @@ export class ProvisionalBlocks {
 
   /**
    * Records what a reservation resolves to as soon as the core has answered,
-   * so commands queued behind its creation can name the created block.
+   * so commands queued behind its creation can name the created block. A
+   * created block is announced with the next snapshot the session publishes.
    */
   settle(id: string, created: string | null): void {
     this.settled.set(id, created);
-    if (created === null) this.notifyWaiting(id, null);
-    else this.reservations.set(created, id);
+    if (created === null) {
+      this.notifyWaiting(id, null);
+      return;
+    }
+    this.reservations.set(created, id);
+    this.unannounced.push(id);
+  }
+
+  /**
+   * Called inside the notification that publishes a new snapshot, so no
+   * observer sees a created block without knowing what it replaced.
+   */
+  announceSettled(): void {
+    for (const id of this.unannounced.splice(0)) this.announce(id);
   }
 
   /** Tells views a reserved block is now published, so they can adopt it. */
-  announce(id: string): void {
+  private announce(id: string): void {
     const created = this.settled.get(id);
     if (!created || this.announced.has(id)) return;
     this.announced.add(id);

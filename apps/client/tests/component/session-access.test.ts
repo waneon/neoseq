@@ -5,6 +5,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { GraphSession, type SessionPort } from "../../src/core-port/session";
 import { registerRemoteGraph } from "../../src/core-port/directory";
 import type { SyncState } from "../../src/core-port/port";
+import { findPage } from "../../src/core-port/snapshot";
+import { keepUnsaved } from "../../src/core-port/unsaved";
 import { registerRemoteRepository } from "../../src/repositories/directory";
 import { SyncAgent } from "../../src/sync/SyncAgent";
 import { WasmTestPort } from "./wasm-test-port";
@@ -16,7 +18,9 @@ afterEach(async () => {
   localStorage.clear();
 });
 
-it("turns read-only when the server makes the account a viewer, and back", async () => {
+type Role = "editor" | "viewer";
+
+function remoteRepository(role: Role) {
   vi.spyOn(SyncAgent.prototype, "start").mockImplementation(() => {});
   const repository = registerRemoteRepository("remote-access", "https://sync.example.test", {
     principal: "account",
@@ -25,7 +29,11 @@ it("turns read-only when the server makes the account a viewer, and back", async
     expires_at: Date.now() / 1000 + 3600,
     persistence: "session",
   });
-  registerRemoteGraph(repository.id, "shared", "Shared", undefined, { role: "editor" });
+  registerRemoteGraph(repository.id, "shared", "Shared", undefined, { role });
+  return repository;
+}
+
+async function openShared(repository: ReturnType<typeof remoteRepository>, role: Role) {
   const state: SyncState = {
     version_vector: [],
     pending: 0,
@@ -51,12 +59,18 @@ it("turns read-only when the server makes the account a viewer, and back", async
       server_url: repository.origin,
       account_id: "account",
       username: "writer",
-      role: "editor",
+      role,
     },
     repository.id,
   );
   sessions.push(session);
   await session.open();
+  return session;
+}
+
+it("turns read-only when the server makes the account a viewer, and back", async () => {
+  const repository = remoteRepository("editor");
+  const session = await openShared(repository, "editor");
   expect(session.getState().readonlyReason).toBeNull();
 
   registerRemoteGraph(repository.id, "shared", "Shared", undefined, { role: "viewer" });
@@ -67,4 +81,16 @@ it("turns read-only when the server makes the account a viewer, and back", async
 
   registerRemoteGraph(repository.id, "shared", "Shared", undefined, { role: "editor" });
   expect(session.getState().readonlyReason).toBeNull();
+});
+
+it("replays input a closed page kept once the account may write again", async () => {
+  const repository = remoteRepository("viewer");
+  keepUnsaved(repository.id, "shared", [
+    { kind: "command", command: { type: "ensure_page", page_id: "home", title: "Home" } },
+  ]);
+  const session = await openShared(repository, "viewer");
+  expect(session.getState().readonlyReason).toBe("viewer");
+
+  registerRemoteGraph(repository.id, "shared", "Shared", undefined, { role: "editor" });
+  await vi.waitFor(() => expect(findPage(session.getState().snapshot, "home")).toBeDefined());
 });
