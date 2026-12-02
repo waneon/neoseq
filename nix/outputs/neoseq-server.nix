@@ -32,7 +32,7 @@ stdenv.mkDerivation {
   cargoDeps = rustPlatform.fetchCargoVendor {
     inherit src;
     name = "${pname}-${version}-${cargoLockDigest}";
-    hash = "sha256-ZD3xKKx+ER9CvlEKWhGcjGcWk5zEYIlI+969ubUUHGQ=";
+    hash = "sha256-2hqxojh33f1bVP4kJ99eGnzuVI3lO/uTCgHpQE6GZTU=";
   };
 
   nativeBuildInputs = [
