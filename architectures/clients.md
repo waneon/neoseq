@@ -98,6 +98,17 @@ operations wait briefly for this tab's closing session and otherwise refuse,
 never running after the reader gave up. Web Locks and BroadcastChannel election implement the same
 policy, and every acquired lease has a paired release.
 
+The session composes one owner per concern: the replica lifecycle with its
+lease and access inputs, the two-lane job queue, the snapshot publisher, and the
+ledger of input kept across a hidden page. The lifecycle moves through explicit
+phases. An opening replica either writes or follows; a follower reloads on each
+save the holder announces and takes the lease over when the holder lets go; a
+follower that cannot reopen its replica fails and releases the lease. Closing is
+reachable from every phase: it stops the transport at once, lets queued work
+finish against the open replica, and only then releases storage and the lease.
+Input a previous page kept is replayed the first time the tab may write, whether
+that comes from the lease, the server's Base, or a changed role.
+
 ## Browser Adapter
 
 `core-worker.ts` implements CorePort messaging on the main thread, and
