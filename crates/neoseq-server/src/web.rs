@@ -1,6 +1,6 @@
 use crate::{
     access::{GraphRole, GraphStatus},
-    auth::{
+    identity::{
         AccountPatch, AccountStatus, AccountView, AuthError, IdentityService, Principal,
         ServerRole, SessionPurpose,
     },

@@ -1,14 +1,14 @@
 //! Durable, authorization-aware synchronization service.
 
 pub mod access;
-pub mod auth;
+pub mod identity;
 pub mod metrics;
 pub mod room;
 pub mod store;
 pub mod web;
 
 pub use access::{GraphAction, GraphRole, GraphStatus, Membership, MembershipChange};
-pub use auth::{
+pub use identity::{
     AccountPatch, AccountStatus, AccountView, AuthError, IdentityService, LoginSession, PgIdentity,
     Principal, ServerRole, SessionPurpose,
 };

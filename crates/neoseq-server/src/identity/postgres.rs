@@ -1,211 +1,21 @@
-use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
+//! PostgreSQL-backed accounts and opaque sessions.
+
+use super::{
+    AccountPatch, AccountStatus, AccountView, AuthError, IdentityService, LoginSession, Principal,
+    ServerRole, SessionPurpose,
+    credentials::{
+        hash_password, hash_password_blocking, normalize_username, random_value, token_digest,
+        validate_password, verify_password,
+    },
+};
 use async_trait::async_trait;
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use serde::Serialize;
-use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use std::sync::Arc;
-use thiserror::Error;
 
-const CLIENT_SESSION_SECONDS: i64 = 12 * 60 * 60;
-const PERSISTENT_CLIENT_SESSION_SECONDS: i64 = 30 * 24 * 60 * 60;
-const ADMIN_SESSION_SECONDS: i64 = 60 * 60;
-const PASSWORD_MAX_BYTES: usize = 1_024;
 const ACCOUNT_MUTATION_LOCK_ID: i64 = 715_887_125;
 const INSERT_ACCOUNT_AUDIT: &str = "INSERT INTO account_audit_event(
         actor_account_id, subject_account_id, action, result_code
      ) VALUES ($1, $2, $3, 'ok')";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SessionPurpose {
-    Client,
-    Admin,
-}
-
-impl SessionPurpose {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Client => "client",
-            Self::Admin => "admin",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "client" => Some(Self::Client),
-            "admin" => Some(Self::Admin),
-            _ => None,
-        }
-    }
-
-    fn from_database(value: &str) -> Result<Self, AuthError> {
-        Self::parse(value).ok_or(AuthError::Unavailable)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Principal {
-    /// Stable account identity used by memberships and audit records.
-    pub id: String,
-    pub username: String,
-    pub server_role: ServerRole,
-    pub purpose: SessionPurpose,
-}
-
-impl Principal {
-    pub const fn is_admin(&self) -> bool {
-        matches!(self.server_role, ServerRole::Admin)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AccountStatus {
-    Active,
-    Disabled,
-}
-
-impl AccountStatus {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Active => "active",
-            Self::Disabled => "disabled",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "active" => Some(Self::Active),
-            "disabled" => Some(Self::Disabled),
-            _ => None,
-        }
-    }
-
-    fn from_database(value: &str) -> Result<Self, AuthError> {
-        Self::parse(value).ok_or(AuthError::Unavailable)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ServerRole {
-    User,
-    Admin,
-}
-
-impl ServerRole {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::User => "user",
-            Self::Admin => "admin",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "user" => Some(Self::User),
-            "admin" => Some(Self::Admin),
-            _ => None,
-        }
-    }
-
-    fn from_database(value: &str) -> Result<Self, AuthError> {
-        Self::parse(value).ok_or(AuthError::Unavailable)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct AccountView {
-    pub account_id: String,
-    pub username: String,
-    pub status: AccountStatus,
-    pub server_role: ServerRole,
-    pub created_at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LoginSession {
-    pub access_token: String,
-    pub account: AccountView,
-    pub purpose: SessionPurpose,
-    /// Unix timestamp in seconds. This is an absolute lifetime, not a sliding
-    /// promise that could keep a stolen credential alive indefinitely.
-    pub expires_at: i64,
-}
-
-#[derive(Debug, Clone, Copy, Default)]
-pub struct AccountPatch {
-    pub status: Option<AccountStatus>,
-    pub server_role: Option<ServerRole>,
-}
-
-#[derive(Debug, Error)]
-pub enum AuthError {
-    #[error("authentication credentials are invalid")]
-    Invalid,
-    #[error("the account operation is forbidden")]
-    Forbidden,
-    #[error("the account already exists")]
-    Conflict,
-    #[error("account input is invalid: {0}")]
-    InvalidInput(&'static str),
-    #[error("the last active administrator cannot be disabled or demoted")]
-    LastAdmin,
-    #[error("the identity store is unavailable")]
-    Unavailable,
-}
-
-impl From<sqlx::Error> for AuthError {
-    fn from(_: sqlx::Error) -> Self {
-        Self::Unavailable
-    }
-}
-
-#[async_trait]
-pub trait IdentityService: Send + Sync + 'static {
-    /// Resolves a bounded, revocable transport credential into a stable account.
-    /// Verification remains asynchronous so revocation and account status are
-    /// authoritative for long-lived WebSocket sessions.
-    async fn verify(&self, token: &str) -> Result<Principal, AuthError>;
-    async fn login(
-        &self,
-        username: &str,
-        password: &str,
-        purpose: SessionPurpose,
-        persistent: bool,
-    ) -> Result<LoginSession, AuthError>;
-    async fn logout(&self, token: &str) -> Result<(), AuthError>;
-    async fn change_password(
-        &self,
-        principal: &Principal,
-        current_password: &str,
-        new_password: &str,
-    ) -> Result<(), AuthError>;
-    async fn list_accounts(&self, actor: &Principal) -> Result<Vec<AccountView>, AuthError>;
-    async fn create_account(
-        &self,
-        actor: &Principal,
-        username: &str,
-        password: &str,
-        role: ServerRole,
-    ) -> Result<AccountView, AuthError>;
-    async fn update_account(
-        &self,
-        actor: &Principal,
-        account_id: &str,
-        patch: AccountPatch,
-    ) -> Result<AccountView, AuthError>;
-    async fn reset_password(
-        &self,
-        actor: &Principal,
-        account_id: &str,
-        password: &str,
-    ) -> Result<(), AuthError>;
-    async fn revoke_sessions(&self, actor: &Principal, account_id: &str) -> Result<(), AuthError>;
-    async fn resolve_username(&self, username: &str) -> Result<String, AuthError>;
-    async fn username_for(&self, account_id: &str) -> Result<Option<String>, AuthError>;
-}
 
 /// PostgreSQL-backed account and opaque-session authority.
 #[derive(Clone)]
@@ -367,7 +177,7 @@ async fn require_admin(
     transaction: &mut Transaction<'_, Postgres>,
     actor: &Principal,
 ) -> Result<(), AuthError> {
-    if !actor.is_admin() || actor.purpose != SessionPurpose::Admin {
+    if !actor.may_administer_accounts() {
         return Err(AuthError::Forbidden);
     }
     let allowed: bool = sqlx::query_scalar(
@@ -512,7 +322,7 @@ impl IdentityService for PgIdentity {
             .await?;
             return Err(AuthError::Invalid);
         }
-        if purpose == SessionPurpose::Admin && role != ServerRole::Admin {
+        if !purpose.is_available_to(role) {
             return Err(AuthError::Invalid);
         }
         sqlx::query(
@@ -525,11 +335,7 @@ impl IdentityService for PgIdentity {
         .execute(&self.pool)
         .await?;
         let token = random_value("ns_", 32)?;
-        let ttl = match (purpose, persistent) {
-            (SessionPurpose::Client, true) => PERSISTENT_CLIENT_SESSION_SECONDS,
-            (SessionPurpose::Client, false) => CLIENT_SESSION_SECONDS,
-            (SessionPurpose::Admin, _) => ADMIN_SESSION_SECONDS,
-        };
+        let ttl = purpose.lifetime_seconds(persistent);
         let expires_at: i64 = sqlx::query_scalar(
             "INSERT INTO account_session(session_id_hash, account_id, purpose, expires_at)
              VALUES ($1, $2, $3, NOW() + make_interval(secs => $4::DOUBLE PRECISION))
@@ -795,153 +601,4 @@ fn account_view(row: &sqlx::postgres::PgRow) -> Result<AccountView, AuthError> {
         server_role: ServerRole::from_database(row.try_get("server_role")?)?,
         created_at: row.try_get("created_at")?,
     })
-}
-
-fn normalize_username(value: &str) -> Result<String, AuthError> {
-    let value = value.trim().to_ascii_lowercase();
-    let mut characters = value.chars();
-    if !(3..=64).contains(&value.len())
-        || !characters
-            .next()
-            .is_some_and(|character| character.is_ascii_lowercase())
-        || characters.any(|character| {
-            !(character.is_ascii_lowercase()
-                || character.is_ascii_digit()
-                || matches!(character, '.' | '_' | '-'))
-        })
-    {
-        return Err(AuthError::InvalidInput(
-            "username must be 3-64 lowercase ASCII letters, digits, '.', '_' or '-'",
-        ));
-    }
-    Ok(value)
-}
-
-fn validate_password(value: &str) -> Result<(), AuthError> {
-    if value.len() > PASSWORD_MAX_BYTES {
-        Err(AuthError::InvalidInput(
-            "password must be at most 1024 bytes",
-        ))
-    } else {
-        Ok(())
-    }
-}
-
-async fn hash_password(value: &str) -> Result<String, AuthError> {
-    let value = value.to_owned();
-    tokio::task::spawn_blocking(move || hash_password_blocking(&value))
-        .await
-        .map_err(|_| AuthError::Unavailable)?
-}
-
-fn hash_password_blocking(value: &str) -> Result<String, AuthError> {
-    let mut salt = [0_u8; 16];
-    getrandom::fill(&mut salt).map_err(|_| AuthError::Unavailable)?;
-    let salt = SaltString::encode_b64(&salt).map_err(|_| AuthError::Unavailable)?;
-    Argon2::default()
-        .hash_password(value.as_bytes(), &salt)
-        .map(|hash| hash.to_string())
-        .map_err(|_| AuthError::Unavailable)
-}
-
-async fn verify_password(value: String, encoded: String) -> Result<bool, AuthError> {
-    tokio::task::spawn_blocking(move || {
-        let hash = PasswordHash::new(&encoded).map_err(|_| AuthError::Unavailable)?;
-        Ok(Argon2::default()
-            .verify_password(value.as_bytes(), &hash)
-            .is_ok())
-    })
-    .await
-    .map_err(|_| AuthError::Unavailable)?
-}
-
-fn random_value(prefix: &str, bytes: usize) -> Result<String, AuthError> {
-    let mut random = vec![0_u8; bytes];
-    getrandom::fill(&mut random).map_err(|_| AuthError::Unavailable)?;
-    Ok(format!("{prefix}{}", URL_SAFE_NO_PAD.encode(random)))
-}
-
-fn token_digest(token: &str) -> String {
-    URL_SAFE_NO_PAD.encode(Sha256::digest(token.as_bytes()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn usernames_are_small_unambiguous_identifiers() {
-        assert_eq!(normalize_username(" Alice-1 ").unwrap(), "alice-1");
-        assert!(normalize_username("한글").is_err());
-        assert!(normalize_username("1alice").is_err());
-    }
-
-    #[tokio::test]
-    async fn stored_argon2id_hashes_keep_verifying() {
-        // Written by an independent Argon2id implementation with the stored
-        // parameters; a library upgrade must not lock existing accounts out.
-        let stored = "$argon2id$v=19$m=19456,t=2,p=1$mvyGmhimMo4i3Sk5xzhYIg$9OxFJXfUETN5YGUBpovtmLtBEDauNwjSFPe43xComow";
-        assert!(
-            verify_password("correct horse battery".into(), stored.into())
-                .await
-                .unwrap()
-        );
-        assert!(
-            !verify_password("wrong".into(), stored.into())
-                .await
-                .unwrap()
-        );
-        let fresh = hash_password("correct horse battery").await.unwrap();
-        assert!(fresh.starts_with("$argon2id$v=19$m=19456,t=2,p=1$"));
-        assert!(
-            verify_password("correct horse battery".into(), fresh)
-                .await
-                .unwrap()
-        );
-    }
-
-    #[test]
-    fn passwords_have_no_minimum_length_but_remain_bounded() {
-        assert!(validate_password("").is_ok());
-        assert!(validate_password("x").is_ok());
-        assert!(validate_password(&"x".repeat(PASSWORD_MAX_BYTES)).is_ok());
-        assert!(validate_password(&"x".repeat(PASSWORD_MAX_BYTES + 1)).is_err());
-    }
-
-    #[test]
-    fn identity_enums_share_database_and_json_names() {
-        assert_eq!(
-            SessionPurpose::parse("client"),
-            Some(SessionPurpose::Client)
-        );
-        assert_eq!(
-            AccountStatus::parse("disabled"),
-            Some(AccountStatus::Disabled)
-        );
-        assert_eq!(ServerRole::parse("admin"), Some(ServerRole::Admin));
-        assert_eq!(
-            serde_json::to_string(&SessionPurpose::Admin).unwrap(),
-            "\"admin\""
-        );
-        assert_eq!(
-            serde_json::to_string(&AccountStatus::Active).unwrap(),
-            "\"active\""
-        );
-        assert_eq!(
-            serde_json::to_string(&ServerRole::User).unwrap(),
-            "\"user\""
-        );
-        assert!(matches!(
-            ServerRole::from_database("superuser"),
-            Err(AuthError::Unavailable)
-        ));
-
-        let principal = Principal {
-            id: "account".into(),
-            username: "admin".into(),
-            server_role: ServerRole::Admin,
-            purpose: SessionPurpose::Admin,
-        };
-        assert!(principal.is_admin());
-    }
 }
