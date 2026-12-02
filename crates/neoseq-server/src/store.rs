@@ -1,7 +1,7 @@
+use crate::access::{GraphAction, GraphRole, GraphStatus, Membership, MembershipChange};
 use async_trait::async_trait;
 use domain::GraphId;
 use graph_core::checksum;
-use serde::Serialize;
 use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgPoolOptions};
 use sync_protocol::ContentId;
 use thiserror::Error;
@@ -14,76 +14,6 @@ const DATABASE_MIGRATIONS: &[&str] = &[
 ];
 pub const DATABASE_SCHEMA_VERSION: i32 = DATABASE_MIGRATIONS.len() as i32;
 const MAX_RETAINED_RECEIPTS: usize = 4_096;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GraphStatus {
-    Active,
-    ReadOnly,
-}
-
-impl GraphStatus {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Active => "active",
-            Self::ReadOnly => "read_only",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "active" => Some(Self::Active),
-            "read_only" => Some(Self::ReadOnly),
-            _ => None,
-        }
-    }
-
-    fn from_database(value: &str) -> Result<Self, StoreError> {
-        Self::parse(value).ok_or(StoreError::Corrupt("invalid graph status"))
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GraphRole {
-    Owner,
-    Editor,
-    Viewer,
-}
-
-impl GraphRole {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Owner => "owner",
-            Self::Editor => "editor",
-            Self::Viewer => "viewer",
-        }
-    }
-
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "owner" => Some(Self::Owner),
-            "editor" => Some(Self::Editor),
-            "viewer" => Some(Self::Viewer),
-            _ => None,
-        }
-    }
-
-    fn from_database(value: &str) -> Result<Self, StoreError> {
-        Self::parse(value).ok_or(StoreError::Corrupt("invalid membership role"))
-    }
-
-    pub const fn can_write(self) -> bool {
-        matches!(self, Self::Owner | Self::Editor)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Membership {
-    pub role: GraphRole,
-    pub version: u64,
-    pub schema_version: u32,
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphListing {
@@ -381,16 +311,11 @@ impl PgStore {
         account_id: &str,
         role: GraphRole,
     ) -> Result<u64, StoreError> {
-        if role == GraphRole::Owner {
-            return Err(StoreError::InvalidMembershipRole);
-        }
+        let change = MembershipChange::Grant(role);
+        change.check(None)?;
         let mut transaction = self.pool.begin().await?;
-        lock_and_authorize_owner(&mut transaction, graph_id, actor_account_id).await?;
-        if active_membership_role(&mut transaction, graph_id, account_id).await?
-            == Some(GraphRole::Owner)
-        {
-            return Err(StoreError::InvalidMembershipRole);
-        }
+        lock_and_authorize_administrator(&mut transaction, graph_id, actor_account_id).await?;
+        change.check(active_membership_role(&mut transaction, graph_id, account_id).await?)?;
         let version = bump_membership_version(&mut transaction, graph_id).await?;
         sqlx::query(
             "INSERT INTO graph_membership(graph_id, account_id, role, version, revoked_at)
@@ -423,12 +348,9 @@ impl PgStore {
         account_id: &str,
     ) -> Result<u64, StoreError> {
         let mut transaction = self.pool.begin().await?;
-        lock_and_authorize_owner(&mut transaction, graph_id, actor_account_id).await?;
-        match active_membership_role(&mut transaction, graph_id, account_id).await? {
-            Some(GraphRole::Owner) => return Err(StoreError::InvalidMembershipRole),
-            Some(GraphRole::Editor | GraphRole::Viewer) => {}
-            None => return Err(StoreError::AccessDenied),
-        }
+        lock_and_authorize_administrator(&mut transaction, graph_id, actor_account_id).await?;
+        MembershipChange::Revoke
+            .check(active_membership_role(&mut transaction, graph_id, account_id).await?)?;
         let version = bump_membership_version(&mut transaction, graph_id).await?;
         let affected = sqlx::query(
             "UPDATE graph_membership
@@ -457,20 +379,20 @@ impl PgStore {
     }
 }
 
-async fn lock_and_authorize_owner(
+async fn lock_and_authorize_administrator(
     transaction: &mut Transaction<'_, Postgres>,
     graph_id: &GraphId,
     actor_account_id: &str,
 ) -> Result<(), StoreError> {
-    sqlx::query_scalar::<_, i32>("SELECT 1 FROM graph WHERE graph_id = $1 FOR UPDATE")
-        .bind(graph_id.as_str())
-        .fetch_optional(&mut **transaction)
-        .await?
-        .ok_or(StoreError::AccessDenied)?;
-
+    let status =
+        sqlx::query_scalar::<_, String>("SELECT status FROM graph WHERE graph_id = $1 FOR UPDATE")
+            .bind(graph_id.as_str())
+            .fetch_optional(&mut **transaction)
+            .await?
+            .ok_or(StoreError::AccessDenied)?;
     match active_membership_role(transaction, graph_id, actor_account_id).await? {
-        Some(GraphRole::Owner) => Ok(()),
-        Some(GraphRole::Editor | GraphRole::Viewer) | None => Err(StoreError::AccessDenied),
+        Some(role) => GraphAction::Administer.check(role, status_from_database(&status)?),
+        None => Err(StoreError::AccessDenied),
     }
 }
 
@@ -487,7 +409,7 @@ async fn active_membership_role(
     .bind(account_id)
     .fetch_optional(&mut **transaction)
     .await?
-    .map(|role| GraphRole::from_database(&role))
+    .map(|role| role_from_database(&role))
     .transpose()
 }
 
@@ -584,7 +506,7 @@ impl GraphStore for PgStore {
         account_id: &str,
     ) -> Result<Membership, StoreError> {
         let row = sqlx::query(
-            "SELECT m.role, m.version, g.schema_version
+            "SELECT m.role, m.version, g.status, g.schema_version
              FROM graph_membership m
              JOIN graph g ON g.graph_id = m.graph_id
              WHERE m.graph_id = $1 AND m.account_id = $2 AND m.revoked_at IS NULL",
@@ -595,7 +517,8 @@ impl GraphStore for PgStore {
         .await?
         .ok_or(StoreError::AccessDenied)?;
         Ok(Membership {
-            role: GraphRole::from_database(row.try_get("role")?)?,
+            role: role_from_database(row.try_get("role")?)?,
+            status: status_from_database(row.try_get("status")?)?,
             version: as_u64(row.try_get("version")?)?,
             schema_version: as_u32(row.try_get("schema_version")?)?,
         })
@@ -681,12 +604,10 @@ impl GraphStore for PgStore {
         .fetch_optional(&mut *transaction)
         .await?
         .ok_or(StoreError::AccessDenied)?;
-        let role = GraphRole::from_database(row.try_get("role")?)?;
-        if !role.can_write()
-            || GraphStatus::from_database(row.try_get("status")?)? == GraphStatus::ReadOnly
-        {
-            return Err(StoreError::ReadOnly);
-        }
+        GraphAction::Write.check(
+            role_from_database(row.try_get("role")?)?,
+            status_from_database(row.try_get("status")?)?,
+        )?;
         let prior_cursor: Option<i64> = sqlx::query_scalar(
             "SELECT MIN(cursor) FROM (
                  SELECT cursor FROM graph_update
@@ -882,7 +803,7 @@ impl GraphAdmin for PgStore {
         actor_account_id: &str,
     ) -> Result<(), StoreError> {
         let mut transaction = self.pool.begin().await?;
-        lock_and_authorize_owner(&mut transaction, graph_id, actor_account_id).await?;
+        lock_and_authorize_administrator(&mut transaction, graph_id, actor_account_id).await?;
         audit(
             &mut transaction,
             graph_id,
@@ -920,8 +841,8 @@ impl GraphAdmin for PgStore {
                     display_name: row.try_get("display_name")?,
                     created_at: row.try_get("created_at")?,
                     updated_at: row.try_get("updated_at")?,
-                    role: GraphRole::from_database(row.try_get("role")?)?,
-                    status: GraphStatus::from_database(row.try_get("status")?)?,
+                    role: role_from_database(row.try_get("role")?)?,
+                    status: status_from_database(row.try_get("status")?)?,
                     membership_version: as_u64(row.try_get("membership_version")?)?,
                 })
             })
@@ -945,7 +866,7 @@ impl GraphAdmin for PgStore {
             .map(|row| {
                 Ok(MembershipListing {
                     account_id: row.try_get("account_id")?,
-                    role: GraphRole::from_database(row.try_get("role")?)?,
+                    role: role_from_database(row.try_get("role")?)?,
                     version: as_u64(row.try_get("version")?)?,
                 })
             })
@@ -974,6 +895,14 @@ impl GraphAdmin for PgStore {
     }
 }
 
+fn role_from_database(value: &str) -> Result<GraphRole, StoreError> {
+    GraphRole::parse(value).ok_or(StoreError::Corrupt("invalid membership role"))
+}
+
+fn status_from_database(value: &str) -> Result<GraphStatus, StoreError> {
+    GraphStatus::parse(value).ok_or(StoreError::Corrupt("invalid graph status"))
+}
+
 fn as_u64(value: i64) -> Result<u64, StoreError> {
     u64::try_from(value).map_err(|_| StoreError::Corrupt("negative database integer"))
 }
@@ -995,23 +924,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn graph_enums_share_database_and_json_names() {
-        assert_eq!(GraphRole::parse("owner"), Some(GraphRole::Owner));
-        assert_eq!(GraphStatus::parse("read_only"), Some(GraphStatus::ReadOnly));
-        assert_eq!(
-            serde_json::to_string(&GraphRole::Editor).unwrap(),
-            "\"editor\""
-        );
-        assert_eq!(
-            serde_json::to_string(&GraphStatus::ReadOnly).unwrap(),
-            "\"read_only\""
-        );
+    fn corrupt_database_values_are_reported() {
         assert!(matches!(
-            GraphRole::from_database("writer"),
+            role_from_database("writer"),
             Err(StoreError::Corrupt("invalid membership role"))
         ));
         assert!(matches!(
-            GraphStatus::from_database("archived"),
+            status_from_database("archived"),
             Err(StoreError::Corrupt("invalid graph status"))
         ));
         assert!(matches!(

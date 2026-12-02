@@ -1,13 +1,12 @@
 use crate::{
+    access::{GraphRole, GraphStatus},
     auth::{
         AccountPatch, AccountStatus, AccountView, AuthError, IdentityService, Principal,
         ServerRole, SessionPurpose,
     },
     metrics::Metrics,
     room::{RoomConfig, RoomConnection, RoomError, RoomManager},
-    store::{
-        CreateGraphOutcome, GraphAdmin, GraphRole, GraphStatus, GraphStore, NewGraph, StoreError,
-    },
+    store::{CreateGraphOutcome, GraphAdmin, GraphStore, NewGraph, StoreError},
 };
 use axum::{
     Json, Router,
@@ -756,7 +755,7 @@ async fn grant_membership(
     let (actor_account_id, graph_id) =
         owner_for_private_graph_lookup(&state, &headers, &graph_id).await?;
     let role = GraphRole::parse(&request.role)
-        .filter(|role| *role != GraphRole::Owner)
+        .filter(|role| role.is_grantable())
         .ok_or_else(|| {
             ApiError::message(StatusCode::BAD_REQUEST, "role must be editor or viewer\n")
         })?;

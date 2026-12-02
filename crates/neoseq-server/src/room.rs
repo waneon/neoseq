@@ -1,6 +1,7 @@
 use crate::{
+    access::{GraphAction, Membership},
     metrics::Metrics,
-    store::{CommitOutcome, GraphStore, Membership, StoreError},
+    store::{CommitOutcome, GraphStore, StoreError},
 };
 use domain::GraphId;
 use graph_core::{SCHEMA_VERSION, server::ServerGraph};
@@ -393,6 +394,9 @@ impl RoomManager {
             .authorize(&connection.graph_id, &connection.account_id)
             .await?;
         require_same_membership(connection, &membership)?;
+        // Refuse before admission: an import cannot be retracted, so a write
+        // the log would refuse must never reach the shared document.
+        membership.permits(GraphAction::Write)?;
 
         let mut room = connection.room.lock().await;
         if !room.valid {

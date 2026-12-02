@@ -1,10 +1,10 @@
 use async_trait::async_trait;
 use domain::GraphId;
 use graph_core::checksum;
+use neoseq_server::access::{GraphAction, GraphRole, GraphStatus, Membership, MembershipChange};
 use neoseq_server::store::{
-    CommitOutcome, CreateGraphOutcome, GraphAdmin, GraphListing, GraphLoad, GraphRole, GraphStatus,
-    GraphStore, Membership, MembershipListing, NewGraph, StoreError, StoredCheckpoint,
-    StoredUpdate,
+    CommitOutcome, CreateGraphOutcome, GraphAdmin, GraphListing, GraphLoad, GraphStore,
+    MembershipListing, NewGraph, StoreError, StoredCheckpoint, StoredUpdate,
 };
 use std::{
     collections::HashMap,
@@ -204,6 +204,19 @@ fn memory_load(graph: &MemoryGraph) -> Result<GraphLoad, StoreError> {
     })
 }
 
+fn active_role(graph: &MemoryGraph, account_id: &str) -> Option<GraphRole> {
+    graph
+        .memberships
+        .get(account_id)
+        .filter(|membership| !membership.revoked)
+        .map(|membership| membership.role)
+}
+
+fn authorize_administrator(graph: &MemoryGraph, account_id: &str) -> Result<(), StoreError> {
+    let role = active_role(graph, account_id).ok_or(StoreError::AccessDenied)?;
+    GraphAction::Administer.check(role, graph.status)
+}
+
 #[async_trait]
 impl GraphStore for MemoryStore {
     async fn ready(&self) -> Result<(), StoreError> {
@@ -231,6 +244,7 @@ impl GraphStore for MemoryStore {
             .ok_or(StoreError::AccessDenied)?;
         Ok(Membership {
             role: member.role,
+            status: graph.status,
             version: member.version,
             schema_version: graph.schema_version,
         })
@@ -272,9 +286,7 @@ impl GraphStore for MemoryStore {
             .get(account_id)
             .filter(|member| !member.revoked)
             .ok_or(StoreError::AccessDenied)?;
-        if !member.role.can_write() || graph.status == GraphStatus::ReadOnly {
-            return Err(StoreError::ReadOnly);
-        }
+        GraphAction::Write.check(member.role, graph.status)?;
         if let Some(update) = graph
             .updates
             .iter()
@@ -390,13 +402,7 @@ impl GraphAdmin for MemoryStore {
             return Err(StoreError::Unavailable("injected outage"));
         }
         let graph = state.graphs.get(graph_id).ok_or(StoreError::AccessDenied)?;
-        let owner = graph
-            .memberships
-            .get(actor_account_id)
-            .is_some_and(|membership| membership.role == GraphRole::Owner && !membership.revoked);
-        if !owner {
-            return Err(StoreError::AccessDenied);
-        }
+        authorize_administrator(graph, actor_account_id)?;
         state.graphs.remove(graph_id);
         Ok(())
     }
@@ -502,9 +508,8 @@ impl GraphAdmin for MemoryStore {
         account_id: &str,
         role: GraphRole,
     ) -> Result<u64, StoreError> {
-        if role == GraphRole::Owner {
-            return Err(StoreError::InvalidMembershipRole);
-        }
+        let change = MembershipChange::Grant(role);
+        change.check(None)?;
         let mut state = self.inner.lock().expect("memory store mutex");
         if !state.available {
             return Err(StoreError::Unavailable("injected outage"));
@@ -513,20 +518,8 @@ impl GraphAdmin for MemoryStore {
             .graphs
             .get_mut(graph_id)
             .ok_or(StoreError::AccessDenied)?;
-        let actor_is_owner = graph
-            .memberships
-            .get(actor_account_id)
-            .is_some_and(|membership| membership.role == GraphRole::Owner && !membership.revoked);
-        if !actor_is_owner {
-            return Err(StoreError::AccessDenied);
-        }
-        if graph
-            .memberships
-            .get(account_id)
-            .is_some_and(|membership| membership.role == GraphRole::Owner && !membership.revoked)
-        {
-            return Err(StoreError::InvalidMembershipRole);
-        }
+        authorize_administrator(graph, actor_account_id)?;
+        change.check(active_role(graph, account_id))?;
         graph.membership_version += 1;
         let version = graph.membership_version;
         graph.memberships.insert(
@@ -554,21 +547,8 @@ impl GraphAdmin for MemoryStore {
             .graphs
             .get_mut(graph_id)
             .ok_or(StoreError::AccessDenied)?;
-        let actor_is_owner = graph
-            .memberships
-            .get(actor_account_id)
-            .is_some_and(|membership| membership.role == GraphRole::Owner && !membership.revoked);
-        if !actor_is_owner {
-            return Err(StoreError::AccessDenied);
-        }
-        let target = graph
-            .memberships
-            .get(account_id)
-            .filter(|membership| !membership.revoked)
-            .ok_or(StoreError::AccessDenied)?;
-        if target.role == GraphRole::Owner {
-            return Err(StoreError::InvalidMembershipRole);
-        }
+        authorize_administrator(graph, actor_account_id)?;
+        MembershipChange::Revoke.check(active_role(graph, account_id))?;
         graph.membership_version += 1;
         let version = graph.membership_version;
         let target = graph
