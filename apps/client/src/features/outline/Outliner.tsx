@@ -31,7 +31,6 @@ import {
   type KeyboardEvent,
 } from "react";
 import { flushSync } from "react-dom";
-import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import type { Command, InlineContent } from "../../core-port/commands";
 import type { OutlineFragment } from "../../core-port/fragment";
 import { isProvisional } from "../../core-port/provisional";
@@ -48,13 +47,7 @@ import {
 import { flattenOutline, rowIndexOf, type OutlineRow } from "../../entities/outline";
 import { useI18n, type MessageKey } from "../../i18n";
 import { useImmediateState, useLatest } from "../../lib/react";
-import {
-  caretAnchor,
-  elementAnchor,
-  pointAnchor,
-  snapshotAnchor,
-  type Anchor,
-} from "@/ui/anchored";
+import { caretAnchor, elementAnchor, pointAnchor, type Anchor } from "@/ui/anchored";
 import { isTouch, useTouch } from "@/ui/input-modality";
 import { holdKeyboard } from "@/ui/keyboard-bridge";
 import { CARET_RELEASED, focusOverlayOwner, isTextEntry } from "@/ui/overlay-focus";
@@ -65,38 +58,16 @@ import { useSession, useSessionSelector } from "../shell/session-context";
 import { useHistoryActions, type HistoryRevealRequest } from "../history/context";
 import { PropertyPicker } from "../properties/PropertyPicker";
 import { TagPicker } from "../properties/TagPicker";
-import { createQueryCommand } from "../query/commands";
 import { cycleTaskCommand } from "../tasks/commands";
 import { useEditorKeymap } from "../settings/preferences";
-import { codeFence, fencedSource, withInfo } from "../code/fence";
+import { codeFence, withInfo } from "../code/fence";
 import { transformAutoClosers, type AutoCloserMarker } from "../blocks/editor/auto-pair";
-import {
-  useBlockActivationEntrance,
-  vimModeForActivation,
-  type BlockActivationMethod,
-} from "../blocks/editor/activation";
-import {
-  BlockPageMenu,
-  BlockSlashMenu,
-  BlockTagMenu,
-  completionAnchor,
-  detectHash,
-  detectPage,
-  detectSlash,
-  filterPageOptions,
-  filterTagOptions,
-  removeCompletionToken,
-  tagOptionCommand,
-  type BlockPageOption,
-  type BlockTagOption,
-} from "../blocks/editor/BlockCompletions";
-import { preparePageCompletion } from "../blocks/editor/completion-edit";
-import { bufferCommand, bufferIsClean, projectBuffer } from "../../content/content-buffer";
+import { useBlockActivationEntrance } from "../blocks/editor/activation";
+import { BlockPageMenu, BlockSlashMenu, BlockTagMenu } from "../blocks/editor/BlockCompletions";
+import { bufferCommand, projectBuffer } from "../../content/content-buffer";
 import { contentSessionsFor, type BlockContentSession } from "../../content/content-session";
 import { inlineSelection, writeInlineClipboard } from "../blocks/editor/inline-clipboard";
-import { joinInlineContentProjections, planInlineEdit } from "../../content/inline-content";
-import { buildSlashItems, filterSlashItems, type SlashItem } from "../blocks/editor/slash-commands";
-import { textOffset } from "../blocks/editor/selection";
+import { type SlashItem } from "../blocks/editor/slash-commands";
 import { BLOCK_SURFACE_POLICY } from "../blocks/editor/surface-policy";
 import { type VimMode } from "../blocks/editor/vim/engine";
 import { vimKeyFromEvent } from "../blocks/editor/vim/dom";
@@ -111,39 +82,28 @@ import {
   writeClipboardBundle,
   type OutlineClipboardItem,
 } from "./clipboard";
-import { blockTextarea, cssEscape, FLOATING_OVERLAY_SELECTOR, keepingPageStill } from "./dom";
+import { blockTextarea, FLOATING_OVERLAY_SELECTOR, keepingPageStill } from "./dom";
 import {
   projectPendingOperations,
   useOutlineDraftState,
   type OutlineDraftAction,
-  type PendingMerge,
 } from "./draft-state";
-import { EMPTY_PROJECTION, type EditorContext } from "./editor";
+import { type EditorContext } from "./editor";
 import { overlayReducer, type PropertyRequest, type TagRequest } from "./interaction-state";
 import { onBlockKeyDown } from "./keyboard";
 import { MobileEditorToolbar } from "./MobileEditorToolbar";
-import {
-  coveredIds,
-  coveredMask,
-  sameIds,
-  selectableIds,
-  selectionRoots,
-  type DropTarget,
-} from "./selection";
-import {
-  ancestorPath,
-  litFor,
-  nextCollapsed,
-  rowAbove,
-  siblingMove,
-  survivorAfter,
-} from "./structure";
+import { coveredIds, sameIds, selectableIds, selectionRoots, type DropTarget } from "./selection";
+import { ancestorPath, litFor, nextCollapsed } from "./structure";
 import { useBlockSelection } from "./use-block-selection";
 import { useDraftSaving } from "./use-draft-saving";
 import { usePointerGestures } from "./use-pointer-gestures";
 import { usePendingStructure } from "./use-pending-structure";
 import { useCaretPresence } from "./use-presence";
+import { useCaret } from "./use-caret";
 import { useOutlineVim } from "./use-outline-vim";
+import { useBlockCompletions } from "./use-block-completions";
+import { useStructureVerbs } from "./use-structure-verbs";
+import { useOutlineViewport } from "./use-outline-viewport";
 
 /**
  * How long a row the user just uncovered carries `data-revealed`. Matches
@@ -153,8 +113,6 @@ import { useOutlineVim } from "./use-outline-vim";
 const REVEAL_MS = 220;
 const NOTHING_REVEALED: ReadonlySet<string> = new Set();
 const NO_AUTO_CLOSERS: readonly AutoCloserMarker[] = [];
-/** No block resolved yet — the open/closed decision doesn't depend on presence. */
-const NO_TAGS: ReadonlySet<string> = new Set();
 
 const VIM_MODE_MESSAGE = {
   normal: "vim.mode.normal",
@@ -162,14 +120,6 @@ const VIM_MODE_MESSAGE = {
   "operator-pending": "vim.mode.operatorPending",
   "visual-line": "vim.mode.visualLine",
 } as const satisfies Record<VimMode, MessageKey>;
-
-interface NavigationRevealRequest {
-  id: string;
-  sequence: number;
-}
-
-type TagOption = BlockTagOption;
-type PageOption = BlockPageOption;
 
 interface OutlinerProps {
   owner: OutlineOwner;
@@ -215,7 +165,7 @@ function OutlinerView({ owner: ownerProp, blocks, scrollElement }: OutlinerProps
   const bindings = useShortcutBindings();
   const keymap = useEditorKeymap();
   const vim = useVimSession(keymap === "vim");
-  const { message, compare } = useI18n();
+  const { message } = useI18n();
   const readonly = state.readonlyReason !== null;
   const ownerRef = useLatest(owner);
 
@@ -268,11 +218,8 @@ function OutlinerView({ owner: ownerProp, blocks, scrollElement }: OutlinerProps
   const propertyRequest = overlay.kind === "property" ? overlay.request : null;
   const tagRequest = overlay.kind === "tag" ? overlay.request : null;
   const slashRequest = overlay.kind === "slash" ? overlay.request : null;
-  const slashActive = overlay.kind === "slash" ? overlay.active : 0;
   const hashRequest = overlay.kind === "hash" ? overlay.request : null;
-  const hashActive = overlay.kind === "hash" ? overlay.active : 0;
   const pageRequest = overlay.kind === "page" ? overlay.request : null;
-  const pageActive = overlay.kind === "page" ? overlay.active : 0;
   const menuFor = overlay.kind === "menu" ? overlay.blockId : null;
   const menuAnchor = overlay.kind === "menu" ? overlay.anchor : null;
   const setPropertyRequest = useCallback((request: PropertyRequest | null) => {
@@ -383,16 +330,13 @@ function OutlinerView({ owner: ownerProp, blocks, scrollElement }: OutlinerProps
     visualLine,
     visualLineRef,
     anchorId,
-    clearVisualLineState,
     clearSelection,
-    deselect,
   } = selection;
   const selectionCount = useMemo(
     () => rows.reduce((count, row) => count + Number(selected.has(row.block.id)), 0),
     [rows, selected],
   );
 
-  const [focusedId, setFocusedId, focusedRef] = useImmediateState<string | null>(null);
   const pendingCaret = useRef<number | null>(null);
   const tabLeaves = useRef(false);
   /**
@@ -408,21 +352,7 @@ function OutlinerView({ owner: ownerProp, blocks, scrollElement }: OutlinerProps
   /** Whether `value` is edited as code here: a code block not opened as source. */
   const editsAsCode = (id: string, value: string) =>
     sourceIdRef.current !== id && codeFence(value) !== null;
-  // Source editing is an act on one block; it ends when the caret leaves it.
-  useEffect(() => {
-    if (sourceId !== null && focusedId !== sourceId) setSourceId(null);
-  }, [focusedId, setSourceId, sourceId]);
 
-  const revealSequence = useRef(0);
-  const [navigationReveal, setNavigationReveal] = useState<NavigationRevealRequest | null>(null);
-  const revealNavigationTarget = useCallback((id: string | null) => {
-    if (id === null) {
-      setNavigationReveal(null);
-      return;
-    }
-    revealSequence.current += 1;
-    setNavigationReveal({ id, sequence: revealSequence.current });
-  }, []);
   const [navigationHighlight, setNavigationHighlight] = useState<HistoryRevealRequest | null>(null);
   useEffect(() => {
     if (!navigationHighlight) return;
@@ -433,107 +363,31 @@ function OutlinerView({ owner: ownerProp, blocks, scrollElement }: OutlinerProps
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const sectionRef = useRef<HTMLElement | null>(null);
 
-  /**
-   * One entrance to a caret. Pointer-owned entrances start writing; keyboard
-   * and programmatic moves retain the modal state. Visual Line is cleared here
-   * without an intermediate Normal reset, so call order cannot overwrite the
-   * mode chosen by the same activation.
-   */
-  const activateBlock = useCallback(
-    (id: string | null, caret: number | undefined, inputMethod: BlockActivationMethod) => {
-      const previous = focusedRef.current;
-      if (previous !== null && previous !== id) {
-        dispatchDraft({ type: "clear-auto-closers", ids: [previous] });
-      }
-      pendingCaret.current = caret ?? null;
-      setFocusedId(id);
-      // The caret and the block selection are two answers to "what does the next
-      // command act on", so only one of them may exist at a time.
-      if (id !== null) {
-        const leavingVisualLine = visualLineRef.current !== null;
-        deselect();
-        clearVisualLineState();
-        const activationMode = vimModeForActivation(keymap, readonly, inputMethod);
-        if (activationMode) vim.reset(activationMode);
-        else if (keymap === "vim" && leavingVisualLine) vim.reset();
-      }
-      revealNavigationTarget(
-        id !== null && (inputMethod === "keyboard" || inputMethod === "programmatic") ? id : null,
-      );
-    },
-    [
-      clearVisualLineState,
-      deselect,
-      dispatchDraft,
-      keymap,
-      readonly,
-      revealNavigationTarget,
-      vim.reset,
-    ],
-  );
-
-  /**
-   * Focus leaving a row's text is what returns a Markdown block to its reading
-   * projection. It has to be answered here rather than in the row, because a
-   * `blur` says only that the textarea lost focus — never where focus went — and
-   * the row is not the thing that knows: the answer arrives with the next focus
-   * event, and for a press on quiet space it is "nowhere at all".
-   *
-   * Two destinations are *not* leaving: something else inside the same row (a
-   * chip, the bullet), and anything floating over the page (a menu, the property
-   * picker, a dialog) — in both cases the caret is coming straight back, and
-   * re-rendering the row underneath the thing that is opening is exactly what it
-   * must not do.
-   *
-   * Switching to another window needs no case of its own. Every engine keeps
-   * `document.activeElement` on the element that had focus when the window loses
-   * it — that is how the caret is still there on return — so the same test that
-   * asks "is focus still in this row?" answers this too.
-   */
-  const endEdit = useCallback(
-    (id: string) => {
-      if (focusedRef.current !== id) return;
-      dispatchDraft({ type: "clear-auto-closers", ids: [id] });
-      setFocusedId(null);
-      revealNavigationTarget(null);
-    },
-    [dispatchDraft, revealNavigationTarget],
-  );
-
-  const releaseFocus = useCallback(
-    (id: string) => {
-      requestAnimationFrame(() => {
-        if (focusedRef.current !== id) return;
-        const active = document.activeElement;
-        if (active instanceof Element) {
-          // On touch an edit is its keyboard: a control elsewhere in the row
-          // took the caret away, and nothing will hand it back.
-          const inRow = active.closest(`[data-block-id="${cssEscape(id)}"]`);
-          if (inRow && !(isTouch() && !isTextEntry(active))) return;
-          if (active.closest(`[data-block-toolbar-for="${cssEscape(id)}"]`)) return;
-          if (active.closest(FLOATING_OVERLAY_SELECTOR)) return;
-        }
-        endEdit(id);
-      });
-    },
-    [endEdit],
-  );
-
-  /**
-   * Hands the keyboard to the tree. A selection and a caret are the two answers
-   * to "what does the next key act on", so taking one has to take the other's
-   * focus with it — otherwise ⌫ reaches a textarea while rows sit highlighted.
-   */
-  const takeTreeFocus = useCallback(() => {
-    if (focusedRef.current !== null) {
-      dispatchDraft({ type: "clear-auto-closers", ids: [focusedRef.current] });
-    }
-    setFocusedId(null);
-    const active = document.activeElement;
-    if (active instanceof HTMLTextAreaElement) active.blur();
-    viewportRef.current?.focus({ preventScroll: true });
-    revealNavigationTarget(null);
-  }, [dispatchDraft, revealNavigationTarget]);
+  const caret = useCaret({
+    keymap,
+    readonly,
+    vim,
+    selection,
+    viewportRef,
+    pendingCaret,
+    dispatchDraft,
+  });
+  const {
+    focusedId,
+    setFocusedId,
+    focusedRef,
+    navigationReveal,
+    setNavigationReveal,
+    revealNavigationTarget,
+    activateBlock,
+    endEdit,
+    releaseFocus,
+    takeTreeFocus,
+  } = caret;
+  // Source editing is an act on one block; it ends when the caret leaves it.
+  useEffect(() => {
+    if (sourceId !== null && focusedId !== sourceId) setSourceId(null);
+  }, [focusedId, setSourceId, sourceId]);
 
   // ── Saving and presence ───────────────────────────────────────────────────
   const completionBlock =
@@ -689,8 +543,6 @@ function OutlinerView({ owner: ownerProp, blocks, scrollElement }: OutlinerProps
     cancelFlush,
   });
 
-  const mergeSequence = useRef(0);
-  const preparingMerge = useRef(false);
   const taskCycleQueue = useRef(Promise.resolve());
 
   /** Moves the roots of `moving` to a drop target. */
@@ -855,73 +707,31 @@ function OutlinerView({ owner: ownerProp, blocks, scrollElement }: OutlinerProps
   );
 
   // ── Completions ───────────────────────────────────────────────────────────
-
-  const slashItems = useMemo(() => buildSlashItems(message), [message]);
-  const slashResults = useMemo(
-    () => (slashRequest ? filterSlashItems(slashItems, slashRequest.query) : []),
-    [slashItems, slashRequest],
-  );
-  const slashIndex = Math.min(slashActive, Math.max(slashResults.length - 1, 0));
-  const hashResults = useMemo<TagOption[]>(() => {
-    if (!hashRequest) return [];
-    const present = new Set(findBlock(outline, hashRequest.blockId)?.tags ?? []);
-    return filterTagOptions(
-      state.snapshot.tags,
-      hashRequest.query,
-      present,
-      compare,
-      pageDirectory,
-    );
-  }, [compare, hashRequest, outline, state.snapshot.tags, pageDirectory]);
-  const hashIndex = Math.min(hashActive, Math.max(hashResults.length - 1, 0));
-  const pageResults = useMemo<PageOption[]>(
-    () => (pageRequest ? filterPageOptions(pageDirectory, pageRequest.query, compare) : []),
-    [compare, pageDirectory, pageRequest],
-  );
-  const pageIndex = Math.min(pageActive, Math.max(pageResults.length - 1, 0));
-
-  /** Opens the completion the text before the caret asks for; true if one opened. */
-  const updateCompletions = (
-    blockId: string,
-    value: string,
-    textarea: HTMLTextAreaElement,
-  ): boolean => {
-    const request = <T extends object>(detected: T) => ({
-      blockId,
-      ...detected,
-      anchor: textarea,
-      scope: viewportRef.current ?? undefined,
-    });
-    const { selectionStart, selectionEnd } = textarea;
-    const page = detectPage(value, selectionStart, selectionEnd);
-    if (page) {
-      const open = filterPageOptions(pageDirectory, page.query, compare).length > 0;
-      dispatchOverlay({
-        type: "set-completion",
-        overlay: open ? { kind: "page", request: request(page), active: 0 } : null,
-      });
-      return open;
-    }
-    const slash = detectSlash(value, selectionStart, selectionEnd);
-    if (slash) {
-      const open = filterSlashItems(slashItems, slash.query).length > 0;
-      dispatchOverlay({
-        type: "set-completion",
-        overlay: open ? { kind: "slash", request: request(slash), active: 0 } : null,
-      });
-      return open;
-    }
-    const hash = detectHash(value, selectionStart, selectionEnd);
-    const open = hash
-      ? filterTagOptions(state.snapshot.tags, hash.query, NO_TAGS, compare, pageDirectory).length >
-        0
-      : false;
-    dispatchOverlay({
-      type: "set-completion",
-      overlay: hash && open ? { kind: "hash", request: request(hash), active: 0 } : null,
-    });
-    return open;
-  };
+  const completions = useBlockCompletions({
+    overlay,
+    dispatchOverlay,
+    outline,
+    tags: state.snapshot.tags,
+    pageDirectory,
+    editorDirectory,
+    viewportRef,
+    owner,
+    session,
+    readonly,
+    pendingCaret,
+    readDraft,
+    dispatchDraft,
+    commitDraftWith,
+    stageDraftSplice,
+    setPropertyRequest,
+    setLanguageFor,
+    scheduleFlush,
+    closeCompletion,
+  });
+  const { updateCompletions, acceptSlash, acceptHash, acceptPage } = completions;
+  const { results: slashResults, active: slashIndex } = completions.slash;
+  const { results: hashResults, active: hashIndex } = completions.hash;
+  const { results: pageResults, active: pageIndex } = completions.page;
 
   // ── The editor ────────────────────────────────────────────────────────────
 
@@ -935,38 +745,27 @@ function OutlinerView({ owner: ownerProp, blocks, scrollElement }: OutlinerProps
     block.page_references ??
     [];
 
-  const indent = (row: OutlineRow) => {
-    void flushNow(row.block.id);
-    // The block becomes the last child of the sibling above it. A collapsed
-    // sibling opens, so the block and its caret stay where the reader is.
-    const siblings = row.parentId
-      ? (findBlock(outlineRef.current, row.parentId)?.children ?? [])
-      : outlineRef.current.blocks;
-    const parent = siblings[row.index - 1]?.id;
-    if (parent && collapsedRef.current.has(parent)) {
-      setCollapsed((current) => nextCollapsed(current, parent));
-    }
-    void run(
-      { type: "indent_blocks", owner, block_ids: [row.block.id] },
-      message("failure.indentBlock"),
-    );
-  };
-  const outdent = (row: OutlineRow) => {
-    void flushNow(row.block.id);
-    void run(
-      { type: "outdent_blocks", owner, block_ids: [row.block.id] },
-      message("failure.outdentBlock"),
-    );
-  };
-  /** One user gesture over a selection crosses the core boundary as one command. */
-  const restructureSelection = (type: "indent_blocks" | "outdent_blocks") => {
-    const roots = selectionRoots(rowsRef.current, selectedRef.current);
-    if (roots.length === 0) return;
-    void run(
-      { type, owner, block_ids: roots.map((root) => root.block.id) },
-      message(type === "indent_blocks" ? "failure.indentBlock" : "failure.outdentBlock"),
-    );
-  };
+  const verbs = useStructureVerbs({
+    session,
+    owner,
+    ownerRef,
+    readonly,
+    outlineRef,
+    rowsRef,
+    collapsedRef,
+    setCollapsed,
+    selection,
+    readDraftState,
+    dispatchDraft,
+    draftOf,
+    pageReferencesOf,
+    flushNow,
+    cancelFlush,
+    run,
+    activateBlock,
+    createBlock,
+    submitMerge,
+  });
 
   const editor: EditorContext = {
     session,
@@ -1083,96 +882,10 @@ function OutlinerView({ owner: ownerProp, blocks, scrollElement }: OutlinerProps
         );
       });
     },
-    acceptSlash: (row, item) => {
-      const request = slashRequest;
-      const chosen = item ?? slashResults[slashIndex];
-      if (!request || request.blockId !== row.block.id || readonly || !chosen) return;
-      // Removing the token can reconcile and replace the textarea before the
-      // picker mounts. Its place is part of this gesture, so capture it while
-      // the gesture's anchor still exists instead of handing the picker a detached
-      // element whose bounding box is the origin.
-      const pickerAnchor = snapshotAnchor(completionAnchor(request));
-      const value = readDraft(row.block.id)?.markdown ?? row.block.markdown;
-      const { value: next, caret } = removeCompletionToken(value, request);
-      const edit = (text: string) =>
-        dispatchDraft({
-          type: "edit",
-          id: row.block.id,
-          value: text,
-          baselineIfAbsent: row.block.markdown,
-          autoClosers: [],
-        });
-      closeCompletion("slash");
-      if (chosen.action.kind === "code") {
-        // The block's own text becomes the code; the language is asked next.
-        const source = fencedSource(next);
-        edit(source);
-        pendingCaret.current = codeFence(source)!.bodyEnd;
-        setLanguageFor(row.block.id);
-        scheduleFlush(row.block.id);
-        return;
-      }
-      edit(next);
-      pendingCaret.current = caret;
-      if (chosen.action.kind === "set") {
-        // A direct item is one keystroke to one property write — no picker.
-        void commitDraftWith(
-          row.block.id,
-          next,
-          {
-            type: "set_property",
-            owner: { kind: "block", owner, id: row.block.id },
-            key: chosen.action.key,
-            value: chosen.action.value,
-          },
-          message("failure.setProperty"),
-        );
-        return;
-      }
-      if (chosen.action.kind === "query") {
-        void commitDraftWith(
-          row.block.id,
-          next,
-          createQueryCommand({ kind: "block", owner, id: row.block.id }),
-          message("failure.createQuery"),
-        );
-        return;
-      }
-      // A block still being created opens its picker once it exists.
-      setPropertyRequest({
-        blockId: row.block.id,
-        key: chosen.action.key,
-        anchor: pickerAnchor,
-        selection: { start: caret, end: caret },
-        commandPrefix: stageDraftSplice(row.block.id, next) ?? undefined,
-      });
-    },
+    acceptSlash,
     closeHash: () => closeCompletion("hash"),
     setHashActive: (index) => activateCompletion("hash", index),
-    acceptHash: (row, option) => {
-      const request = hashRequest;
-      const chosen = option ?? hashResults[hashIndex];
-      if (!request || request.blockId !== row.block.id || readonly || !chosen) return;
-      // The token leaves the Markdown exactly as a slash token does: the tag
-      // becomes structural membership, never text.
-      const value = readDraft(row.block.id)?.markdown ?? row.block.markdown;
-      const { value: next, caret } = removeCompletionToken(value, request);
-      dispatchDraft({
-        type: "edit",
-        id: row.block.id,
-        value: next,
-        baselineIfAbsent: row.block.markdown,
-        autoClosers: [],
-      });
-      pendingCaret.current = caret;
-      closeCompletion("hash");
-      void commitDraftWith(
-        row.block.id,
-        next,
-        tagOptionCommand(chosen, { kind: "block", owner, id: row.block.id }),
-        message(chosen.present ? "failure.lastEdit" : "failure.addTag"),
-      );
-    },
+    acceptHash,
     copyInline: (row, event, cut) => {
       const textarea = event.currentTarget;
       const { selectionStart, selectionEnd } = textarea;
@@ -1213,26 +926,7 @@ function OutlinerView({ owner: ownerProp, blocks, scrollElement }: OutlinerProps
     },
     closePage: () => closeCompletion("page"),
     setPageActive: (index) => activateCompletion("page", index),
-    acceptPage: (row, option) => {
-      const request = pageRequest;
-      const chosen = option ?? pageResults[pageIndex];
-      if (!request || request.blockId !== row.block.id || readonly || !chosen) return;
-      const id = row.block.id;
-      const target = contentSessionsFor(session).open(owner, id, row.block.content);
-      const prepared = preparePageCompletion(
-        target.buffer,
-        editorDirectory.current,
-        request,
-        chosen,
-      );
-      target.replace(prepared.buffer);
-      dispatchDraft({ type: "clear-auto-closers", ids: [id] });
-      pendingCaret.current = prepared.caret;
-      closeCompletion("page");
-      void target.submit(prepared.actions).catch((error: unknown) => {
-        notify.failure(message("failure.lastEdit"), error);
-      });
-    },
+    acceptPage,
     toggleCollapse: (id) => {
       if (visualLineRef.current) clearSelection();
       const expanding = collapsedRef.current.has(id);
@@ -1335,414 +1029,34 @@ function OutlinerView({ owner: ownerProp, blocks, scrollElement }: OutlinerProps
     },
     pasteOutline,
     pasteFragment,
-    enqueuePendingInsert: (row, mode, inputMethod) => {
-      createBlock(
-        { kind: "insert", anchorId: row.block.id, mode, created: EMPTY_PROJECTION },
-        inputMethod,
-      );
-    },
-    enqueuePendingSplit: (row, index, head, tail, asChild, inputMethod) => {
-      const leading = index === 0;
-      createBlock(
-        {
-          kind: "split",
-          anchorId: row.block.id,
-          mode: leading ? "before" : asChild ? "child" : "sibling",
-          splitIndex: index,
-          source: leading ? tail : head,
-          created: leading ? head : tail,
-        },
-        inputMethod,
-      );
-    },
-    mergeBackward: (row, allRows, textarea, inputMethod) => {
-      if (preparingMerge.current) return;
-      const pending = isProvisional(row.block.id);
-      if (readDraftState().pendingOperations.length > 0 && !pending) return;
-      // The line above: the previous sibling, or its last shown descendant.
-      const target = row.index > 0 ? allRows[rowIndexOf(allRows, row.block.id) - 1] : undefined;
-      if (!target || (!pending && isProvisional(target.block.id))) return;
-      // A block still being created saves its input behind its creation, which
-      // is already ahead of the merge in the queue.
-      const dirty = [target.block.id, row.block.id].filter((id) => {
-        const buffer = readDraftState().buffers.get(id);
-        return !isProvisional(id) && buffer && !bufferIsClean(buffer);
-      });
-      if (dirty.length) {
-        // Establish both authored sources before installing the merged source.
-        // Queue-time lowering must still see each endpoint's original pieces.
-        preparingMerge.current = true;
-        void Promise.all(
-          dirty.map((id) => {
-            cancelFlush(id);
-            return contentSessionsFor(session).target(ownerRef.current, id).submit();
-          }),
-        )
-          .then(() => {
-            preparingMerge.current = false;
-            const current = rowsRef.current.find((entry) => entry.block.id === row.block.id);
-            if (current)
-              editorRef.current.mergeBackward(current, rowsRef.current, textarea, inputMethod);
-          })
-          .catch((error: unknown) => {
-            preparingMerge.current = false;
-            notify.failure(message("failure.mergeBlock"), error);
-          });
-        return;
-      }
-      const targetContent = {
-        markdown: draftOf(target),
-        pageReferences: pageReferencesOf(target.block),
-      };
-      const projectedSource = draftOf(row);
-      const projectedReferences = pageReferencesOf(row.block);
-      const liveSource = textarea.value;
-      const liveReferences =
-        liveSource === projectedSource
-          ? projectedReferences
-          : (planInlineEdit(row.block.id, projectedSource, projectedReferences, liveSource)
-              ?.references ?? projectedReferences);
-      void flushNow(target.block.id);
-      void flushNow(row.block.id);
-      mergeSequence.current += 1;
-      const operation: PendingMerge = {
-        kind: "merge",
-        id: `merge-${mergeSequence.current}`,
-        sourceId: row.block.id,
-        targetId: target.block.id,
-        merged: joinInlineContentProjections(targetContent, {
-          markdown: liveSource,
-          pageReferences: liveReferences,
-        }),
-        joinCaret: targetContent.markdown.length,
-      };
-      flushSync(() => {
-        dispatchDraft({ type: "enqueue", operation });
-        activateBlock(target.block.id, targetContent.markdown.length, inputMethod);
-      });
-      submitMerge(operation);
-    },
-    runVimStructure: (kind, row, allRows, count) => {
-      if (readonly) return;
-      void flushNow(row.block.id);
-      const start = rowIndexOf(allRows, row.block.id);
-      if (start < 0) return;
-      const ids = new Set(
-        allRows
-          .slice(start, Math.min(allRows.length, start + Math.max(1, count)))
-          .map((entry) => entry.block.id),
-      );
-      const blockIds = selectionRoots(allRows, ids).map((entry) => entry.block.id);
-      if (blockIds.length === 0) return;
-      if (kind === "delete") {
-        const fallback = survivorAfter(allRows, coveredMask(allRows, new Set(blockIds)), start);
-        void run(
-          { type: "delete_blocks", owner, block_ids: blockIds },
-          message("failure.deleteBlocks", { count: blockIds.length }),
-        ).then(() => activateBlock(fallback?.block.id ?? null, 0, "programmatic"));
-        return;
-      }
-      void run(
-        {
-          type: kind === "indent" ? "indent_blocks" : "outdent_blocks",
-          owner,
-          block_ids: blockIds,
-        },
-        message(kind === "indent" ? "failure.indentBlock" : "failure.outdentBlock"),
-      );
-    },
+    ...verbs.editor,
     runVimVisualLine,
     runVimWordMotion,
-    insertRootBlock: (index, inputMethod) => {
-      void session
-        .execute({ type: "insert_block", owner, parent: null, index, markdown: "" })
-        .then((result) => {
-          if (result.created_block) activateBlock(result.created_block, 0, inputMethod);
-        })
-        .catch((error: unknown) => notify.failure(message("failure.addBlock"), error));
-    },
-    menu: {
-      addChild: (row) => {
-        void flushNow(row.block.id);
-        if (collapsedRef.current.has(row.block.id)) {
-          setCollapsed((current) => nextCollapsed(current, row.block.id));
-        }
-        editor.enqueuePendingInsert(row, "child", "context_menu");
-      },
-      indent,
-      outdent,
-      move: (row, delta) => {
-        void flushNow(row.block.id);
-        const command = siblingMove(rowsRef.current, row, delta, owner);
-        if (command)
-          void run(command, message(delta < 0 ? "failure.moveBlockUp" : "failure.moveBlockDown"));
-      },
-      remove: (row, allRows) => {
-        const previous = rowAbove(allRows, row.block.id)?.block.id ?? null;
-        void run(
-          { type: "delete_blocks", owner, block_ids: [row.block.id] },
-          message("failure.deleteBlock"),
-        ).then(() => {
-          // On touch, entering the row above would raise the keyboard unasked.
-          if (!isTouch()) activateBlock(previous, undefined, "programmatic");
-        });
-      },
-      indentSelection: () => restructureSelection("indent_blocks"),
-      outdentSelection: () => restructureSelection("outdent_blocks"),
-      moveSelection: (delta) => {
-        const roots = selectionRoots(rowsRef.current, selectedRef.current);
-        const parentId = roots[0]?.parentId ?? null;
-        if (roots.length === 0 || roots.some((root) => root.parentId !== parentId)) return;
-        const siblings = parentId
-          ? (findBlock(outlineRef.current, parentId)?.children ?? [])
-          : outlineRef.current.blocks;
-        const first = roots[0].index;
-        const last = roots[roots.length - 1].index;
-        // Only an unbroken run moves as one; a scattered one has no single place.
-        if (last - first + 1 !== roots.length) return;
-        if (delta < 0 ? first === 0 : last === siblings.length - 1) return;
-        const after = delta < 0 ? (siblings[first - 2]?.id ?? null) : siblings[last + 1].id;
-        void run(
-          {
-            type: "move_blocks",
-            block_ids: roots.map((root) => root.block.id),
-            owner,
-            parent: parentId,
-            after,
-          },
-          message("failure.moveBlocks", { count: roots.length }),
-        );
-      },
-      removeSelection: () => {
-        const roots = selectionRoots(rowsRef.current, selectedRef.current);
-        if (roots.length === 0) return;
-        const fallback = rowAbove(rowsRef.current, roots[0].block.id)?.block.id ?? null;
-        clearSelection();
-        void run(
-          { type: "delete_blocks", owner, block_ids: roots.map((root) => root.block.id) },
-          message("failure.deleteBlocks", { count: roots.length }),
-        ).then(() => activateBlock(fallback, undefined, "programmatic"));
-      },
-      copySelection,
-    },
+    menu: { ...verbs.menu, copySelection },
   };
   // Event handlers read current actions; render values are ordinary row props.
   const editorRef = useLatest(editor);
 
-  // ── Virtualization ────────────────────────────────────────────────────────
-  //
-  // The rows are virtualized against the *page* scroller, because an outline
-  // scrolls together with everything above it: a title, its properties, and on a
-  // tag its defaults and its query results. So "how far has the reader scrolled"
-  // is measured from the top of the page, while "where does row 40 sit" is
-  // measured from the top of the outline. The virtualizer compares those two
-  // numbers to decide which rows exist, so it has to be told the distance
-  // between their origins. Left at zero it builds the window that would be right
-  // if the outline began at the top of the page — the wrong band of rows by
-  // exactly the header's height. It is the same arithmetic that aims
-  // `scrollToIndex`, so a revealed block landed off-screen by the same distance.
-  //
-  // That height is not a constant: a query panel fills in when its results
-  // arrive, a disclosure opens, a default is added. So it is measured rather
-  // than assumed, and re-measured whenever anything that can push the outline
-  // down changes size.
-  const [scrollMargin, setScrollMargin] = useState<number | null>(null);
-  const populated = rows.length > 0;
-  useLayoutEffect(() => {
-    const viewport = viewportRef.current;
-    if (!scrollElement || !viewport || !scrollElement.contains(viewport)) return;
-
-    const measure = () => {
-      const offset =
-        viewport.getBoundingClientRect().top -
-        scrollElement.getBoundingClientRect().top +
-        scrollElement.scrollTop;
-      // A fractional layout would otherwise re-render the whole outline on every
-      // observation without moving a single row.
-      setScrollMargin((current) =>
-        current !== null && Math.abs(current - offset) < 1 ? current : offset,
-      );
-    };
-    measure();
-
-    // jsdom (component tests) has no layout and no ResizeObserver: there every
-    // rect is 0, which is the right answer for a page with no header to clear.
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    // Everything that can move the outline down: each box between it and the
-    // scroller, and everything laid out above each of those. A box that appears
-    // or disappears needs no watching of its own — it changes the height of the
-    // parent already in this walk.
-    for (let node: Element | null = viewport; node; node = node.parentElement) {
-      observer.observe(node);
-      for (let above = node.previousElementSibling; above; above = above.previousElementSibling) {
-        observer.observe(above);
-      }
-      if (node === scrollElement) break;
-    }
-    return () => observer.disconnect();
-  }, [populated, scrollElement]);
-
-  // Rows are placed only once the outline knows where it sits in the scroller:
-  // placed at a guessed margin, they would read as above the reader and every
-  // measurement would pull the scroll position.
-  const focusedIndexRef = useRef(-1);
-  focusedIndexRef.current =
-    focusedId === null ? -1 : rows.findIndex((row) => row.block.id === focusedId);
-  const virtualizer = useVirtualizer({
-    enabled: scrollElement === null || scrollMargin !== null,
-    count: rows.length,
-    getScrollElement: () => scrollElement,
-    estimateSize: () => 30,
-    overscan: 10,
-    scrollMargin: scrollMargin ?? 0,
-    // Attaching to the scroller writes this offset back to it. Several outlines
-    // share one scroller in a continuous journal, so a later one must adopt
-    // where the reader is rather than return them to the top.
-    initialOffset: () => scrollElement?.scrollTop ?? 0,
-    // jsdom (component tests) has no layout; the observer corrects this in
-    // real browsers.
-    initialRect: { width: 800, height: 600 },
-    // A row created from a reservation keeps the key it was first shown under,
-    // so its textarea, caret and composition survive the block's creation.
-    getItemKey: (index) => {
-      const id = rows[index].block.id;
-      return session.reservationOf(id) ?? id;
-    },
-    // The row being edited stays mounted while it scrolls away: unmounting its
-    // textarea would drop the caret, and on a phone the keyboard with it.
-    rangeExtractor: (range) => {
-      const indexes = defaultRangeExtractor(range);
-      const editing = focusedIndexRef.current;
-      if (editing < 0 || editing >= range.count || indexes.includes(editing)) return indexes;
-      return [...indexes, editing].sort((left, right) => left - right);
-    },
+  // ── Virtualization and navigation ─────────────────────────────────────────
+  const { virtualizer, scrollMargin } = useOutlineViewport({
+    owner,
+    session,
+    revision: state.revision,
+    rows,
+    focusedId,
+    focusedRef,
+    scrollElement,
+    viewportRef,
+    outlineRef,
+    setCollapsed,
+    reveal,
+    setNavigationHighlight,
+    navigationReveal,
+    setNavigationReveal,
+    revealNavigationTarget,
+    activateBlock,
+    publishSelection,
   });
-
-  // ── Navigation ────────────────────────────────────────────────────────────
-
-  const [historyRevealRevision, bumpHistoryReveal] = useReducer(
-    (revision: number) => revision + 1,
-    0,
-  );
-  const pendingHistoryReveal = useRef<HistoryRevealRequest | null>(null);
-  const revealHistoryTarget = useCallback(
-    (request: HistoryRevealRequest) => {
-      const allRows = flattenOutline(outlineRef.current, new Set());
-      const target = allRows.find((row) => row.block.id === request.blockId);
-      if (!target) return false;
-
-      const parents = new Map(allRows.map((row) => [row.block.id, row.parentId]));
-      const ancestors = new Set<string>();
-      let parentId = target.parentId;
-      while (parentId) {
-        ancestors.add(parentId);
-        parentId = parents.get(parentId) ?? null;
-      }
-      if (ancestors.size > 0) {
-        setCollapsed((current) => {
-          const next = new Set(current);
-          let changed = false;
-          for (const id of ancestors) changed = next.delete(id) || changed;
-          return changed ? next : current;
-        });
-      }
-
-      reveal(new Set([request.blockId]));
-      setNavigationHighlight(request);
-      pendingHistoryReveal.current = request;
-      bumpHistoryReveal();
-      return true;
-    },
-    [outlineRef, reveal, setCollapsed],
-  );
-
-  // History owns *what* should be revealed; the mounted outliner owns *how*.
-  // Re-register after reconciliation so a cross-page request can be retried as
-  // soon as the destination page is present in the authoritative snapshot.
-  useEffect(
-    () => history.registerRevealer(owner, revealHistoryTarget),
-    [history, owner, revealHistoryTarget, state.revision],
-  );
-
-  useEffect(() => {
-    const request = pendingHistoryReveal.current;
-    if (!request) return;
-    const index = rowIndexOf(rows, request.blockId);
-    if (index < 0) return;
-    const block = rows[index].block;
-    const caret =
-      request.index === undefined
-        ? undefined
-        : textOffset(
-            { markdown: block.markdown, pageReferences: block.page_references },
-            request.index,
-          );
-    if (request.focus && focusedRef.current !== request.blockId) {
-      activateBlock(request.blockId, caret, "programmatic");
-    } else {
-      const textarea = viewportRef.current && blockTextarea(request.blockId, viewportRef.current);
-      if (request.focus && caret !== undefined && textarea && textarea === document.activeElement) {
-        textarea.setSelectionRange(caret, caret);
-        publishSelection(request.blockId, textarea);
-      }
-      revealNavigationTarget(request.blockId);
-    }
-    pendingHistoryReveal.current = null;
-  }, [activateBlock, historyRevealRevision, publishSelection, revealNavigationTarget, rows]);
-
-  // A navigation arrival asks to be revealed exactly once. Focus itself is a
-  // durable editing state and must not imply durable scroll ownership: after a
-  // reader starts scrolling, virtualizer renders may continue while that same
-  // textarea remains focused.
-  //
-  // "Bring the focused row into view" is the right behaviour for a row that
-  // arrived from the keyboard and the wrong one for a row the pointer just
-  // pressed: a block carrying a long query result is taller than the viewport,
-  // so aligning it moves the page out from under the caret the user placed.
-  // A tall row only needs to intersect the viewport; a normal writing line must
-  // fit completely so a keyboard arrival cannot leave its caret under the edge.
-  useEffect(() => {
-    if (!navigationReveal) return;
-    const consume = () =>
-      setNavigationReveal((current) =>
-        current?.sequence === navigationReveal.sequence ? null : current,
-      );
-    const index = rowIndexOf(rows, navigationReveal.id);
-    if (index < 0) return;
-    const behavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches
-      ? "auto"
-      : "smooth";
-    const element = viewportRef.current?.querySelector(
-      `[data-block-id="${cssEscape(navigationReveal.id)}"]`,
-    );
-    if (element && scrollElement) {
-      const row = element.getBoundingClientRect();
-      const view = scrollElement.getBoundingClientRect();
-      const visible =
-        row.height > view.height
-          ? row.bottom > view.top && row.top < view.bottom
-          : row.top >= view.top && row.bottom <= view.bottom;
-      if (visible) {
-        consume();
-        return;
-      }
-      // A mounted row already has exact geometry. Reveal only the nearest edge,
-      // once; focus and later row measurements do not own another scroll.
-      if (typeof element.scrollIntoView === "function") {
-        element.scrollIntoView({ block: "nearest", inline: "nearest", behavior });
-        consume();
-        return;
-      }
-    }
-    // The virtualizer owns the whole journey to an unmounted destination,
-    // including measurements as it arrives. Do not start a second native scroll.
-    // The page owns material below the outline (including its append target).
-    // An end alignment to the virtualizer's last item uses the entire page's
-    // maximum scroll offset and can push that item's caret above the viewport.
-    virtualizer.scrollToIndex(index, { align: "start", behavior });
-    consume();
-  }, [navigationReveal, rows, scrollElement, virtualizer]);
 
   // Mod+P means "properties of what is in front of me". While a block is focused
   // that is the block; the shell falls back to the page when this slot is empty.
