@@ -21,11 +21,13 @@ function stay(command?: VimVisualLineCommand): VimInterpretation {
 export function interpretVisualLine(state: VimState, key: VimKey): VimInterpretation {
   if (isEscape(key) || key.key === "V") return finish("cancel");
   if (passesThrough(key)) return passed(state);
-  const counted = countDigit(state, key);
-  if (counted) return handled(counted);
+  // As in Normal mode, a pending `g` takes the next key before a count can:
+  // `g2g` is no command.
   if (state.prefix === "g") {
     return key.key === "g" ? stay({ type: "visual-line", action: "edge", edge: "first" }) : stay();
   }
+  const counted = countDigit(state, key);
+  if (counted) return handled(counted);
 
   const count = commandCount(state);
   const motion = motionKey(key.key);

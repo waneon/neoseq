@@ -3,6 +3,7 @@ import {
   initialVimState,
   interpretVimKey,
   normalCaretAfterEdit,
+  type VimKey,
   type VimSnapshot,
 } from "../../src/features/blocks/editor/vim/engine";
 
@@ -13,23 +14,17 @@ const snapshot = (value: string, selectionStart = 0): VimSnapshot => ({
   editable: true,
 });
 
+const bare = (key: string): VimKey => ({
+  key,
+  shift: false,
+  alt: false,
+  ctrl: false,
+  meta: false,
+});
+
 function press(value: VimSnapshot, ...keys: string[]) {
-  let last = interpretVimKey(initialVimState(), value, {
-    key: keys[0],
-    shift: false,
-    alt: false,
-    ctrl: false,
-    meta: false,
-  });
-  for (const key of keys.slice(1)) {
-    last = interpretVimKey(last.state, value, {
-      key,
-      shift: false,
-      alt: false,
-      ctrl: false,
-      meta: false,
-    });
-  }
+  let last = interpretVimKey(initialVimState(), value, bare(keys[0]));
+  for (const key of keys.slice(1)) last = interpretVimKey(last.state, value, bare(key));
   return last;
 }
 
@@ -73,6 +68,20 @@ describe("Vim engine rules shared across commands", () => {
     expect(press(snapshot("one"), "2", "d", "3", "d").effects).toEqual([
       { kind: "surface", command: { type: "delete-unit", count: 6 } },
     ]);
+  });
+
+  it("lets a pending g take the next key before a count in every mode", () => {
+    const lines = { ...snapshot("one"), supportsVisualLine: true };
+    expect(press(lines, "g", "2", "g").effects).toEqual([]);
+    expect(press(lines, "g", "2", "g").state.prefix).toBe("g");
+
+    const visual = press(lines, "V").state;
+    let next = interpretVimKey(visual, lines, bare("g"));
+    next = interpretVimKey(next.state, lines, bare("2"));
+    expect(next.state).toMatchObject({ mode: "visual-line", prefix: null, count: "" });
+    next = interpretVimKey(next.state, lines, bare("g"));
+    expect(next.effects).toEqual([]);
+    expect(next.state.prefix).toBe("g");
   });
 
   it("treats D and C as d$ and c$, counts and empty lines included", () => {
