@@ -4,7 +4,7 @@ use crate::index::catalog::CatalogProperty;
 use crate::plan::semantics::SubjectVocabulary;
 use crate::plan::{BuiltResultColumn, BuiltResultField};
 use crate::{LogicalQuery, PlanSubject};
-use domain::OutlineOwner;
+use domain::{MAX_QUERY_SOURCE_BYTES, OutlineOwner};
 use oxigraph::store::StorageError;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -53,7 +53,8 @@ pub struct QueryBudget {
 impl Default for QueryBudget {
     fn default() -> Self {
         Self {
-            max_source_bytes: 65_536,
+            // A stored query source is never larger than a document may hold.
+            max_source_bytes: MAX_QUERY_SOURCE_BYTES,
             max_algebra_operators: 512,
             max_bindings: 64,
             max_rows: 1_000,
