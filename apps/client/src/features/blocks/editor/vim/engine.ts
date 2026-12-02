@@ -4,11 +4,12 @@
 // does not know React, textarea DOM, outline trees or query rows. Structural
 // commands leave as intents so each editing surface can preserve its own rules.
 //
-// This module is the public entry: it routes a key to the mode that owns it.
-// state.ts holds modes and transitions, keys.ts key classes and counts,
-// text.ts graphemes, lines and caret rules, words.ts and motions.ts motions,
-// units.ts word motions across text units, operators.ts and text-objects.ts
-// operators, visual-line.ts Visual Line, and effects.ts what is emitted.
+// This module is the public entry: it routes a key to the mode that owns it
+// (normal.ts, operators.ts, visual-line.ts) and keeps the exported API. The
+// rules those modes share live once each: state.ts for modes and transitions,
+// keys.ts for key classes and counts, text.ts for where a caret may rest,
+// words.ts and motions.ts for motions, text-objects.ts for word objects,
+// units.ts for word motions across text units, and effects.ts for output.
 
 import { caretEffect, editing, handled, passed, surfaceEffect } from "./effects";
 import type { VimInterpretation } from "./effects";
