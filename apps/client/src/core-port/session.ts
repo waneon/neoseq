@@ -370,7 +370,7 @@ export class GraphSession {
       const receipt = await this.port.retryPending(this.replica.handle);
       saved = { kind: "saved", sequence: receipt.local_sequence };
       await this.snapshots.saved(saved);
-      this.replica.sync?.wake();
+      this.stored();
     } catch (error) {
       const detail = toPortError(error);
       // A later read or transport failure cannot revoke a durable receipt.
