@@ -32,6 +32,6 @@ pub use property::{
     PropertyTarget, PropertyType, PropertyValue, PropertyValueSpec, QUERY_DOCUMENT_SCHEMA,
     QUERY_DOCUMENT_VERSION, QUERY_PLAN_LIMIT, QUERY_PROPERTY_KEY, QueryPlan, REGISTRY,
     REGISTRY_VERSION, StringSpec, definition, property_copy_policy, registry_fixture,
-    validate_property, validate_property_field, validate_property_shape, validate_property_target,
-    validate_property_write,
+    validate_projected_property_field, validate_property, validate_property_field,
+    validate_property_shape, validate_property_target, validate_property_write,
 };

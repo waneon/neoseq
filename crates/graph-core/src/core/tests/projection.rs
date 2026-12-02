@@ -321,3 +321,51 @@ fn model_page_restore_and_invalid_projection_quarantine() {
     );
     assert!(!snapshot.quarantined.is_empty());
 }
+
+#[test]
+fn a_query_document_from_a_newer_core_projects_as_unsupported() {
+    let mut core = GraphCore::new(graph(), 1, "t0").unwrap();
+    ensure_regular_page(&mut core, "page", &page());
+    core.execute(
+        envelope(
+            "query",
+            Command::SetQuerySource {
+                owner: QueryOwner::Page { id: page() },
+                view_id: QueryViewId::new("all").unwrap(),
+                source: "SELECT ?item WHERE {}".into(),
+            },
+        ),
+        "t1",
+    )
+    .unwrap();
+    let document = field::require_document(
+        &core.page_properties(&page()).unwrap(),
+        &key(QUERY_PROPERTY_KEY),
+    )
+    .unwrap();
+    document
+        .insert(crate::schema::keys::query_doc::SCHEMA, "future.query")
+        .unwrap();
+    document
+        .insert(crate::schema::keys::query_doc::VERSION, 99)
+        .unwrap();
+    core.doc.commit();
+
+    let snapshot = core.snapshot().unwrap();
+    assert!(
+        snapshot.quarantined.is_empty(),
+        "{:?}",
+        snapshot.quarantined
+    );
+    let query = snapshot.pages[0]
+        .properties
+        .get(QUERY_PROPERTY_KEY)
+        .expect("the page keeps its query");
+    assert_eq!(
+        query.values,
+        [PropertyValue::UnsupportedDocument(PropertyDocumentHeader {
+            schema: "future.query".into(),
+            version: 99,
+        })]
+    );
+}

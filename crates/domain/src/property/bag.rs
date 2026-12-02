@@ -1,6 +1,6 @@
 //! The property bag: a keyed set of fields with an array-shaped wire form.
 
-use super::{PropertyError, PropertyField, rules::validate_projected_property_field};
+use super::{PropertyError, PropertyField, validate_projected_property_field};
 use serde::{Deserialize, Deserializer, Serialize, de};
 
 /// A property map with an array-shaped wire representation.

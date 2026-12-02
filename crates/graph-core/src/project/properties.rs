@@ -12,7 +12,8 @@ use crate::{
 };
 use domain::{
     GraphConflict, PropertyBag, PropertyDocumentHeader, PropertyField, PropertyKey, PropertyOwner,
-    PropertyValue, QUERY_DOCUMENT_SCHEMA, QUERY_DOCUMENT_VERSION, validate_property_field,
+    PropertyValue, QUERY_DOCUMENT_SCHEMA, QUERY_DOCUMENT_VERSION,
+    validate_projected_property_field,
 };
 use loro::LoroMap;
 use std::collections::BTreeMap;
@@ -106,7 +107,7 @@ pub(crate) fn decode_bag_with_owner(
                 }
             }
         }
-        if validate_property_field(&projected).is_err() {
+        if validate_projected_property_field(&projected).is_err() {
             issues.push(format!("property-slot:{slot}:contract-violation"));
             return;
         }

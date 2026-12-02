@@ -29,18 +29,44 @@ pub fn property_copy_policy(key: &PropertyKey) -> PropertyCopyPolicy {
     )
 }
 
+/// Where a value is validated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Boundary {
+    /// A local write into canonical storage: every bound applies.
+    Write,
+    /// A read of merged storage. A document a newer core wrote, or a query
+    /// source concurrent edits grew past the local budget, is still data; the
+    /// strict validator rejects writing either back.
+    Projection,
+}
+
 pub fn validate_property(
     key: &PropertyKey,
     value: &PropertyValue,
     cardinality: Cardinality,
 ) -> Result<(), PropertyError> {
-    value.validate_shape()?;
+    validate_value(key, value, cardinality, Boundary::Write)
+}
+
+fn validate_value(
+    key: &PropertyKey,
+    value: &PropertyValue,
+    cardinality: Cardinality,
+    boundary: Boundary,
+) -> Result<(), PropertyError> {
+    match (boundary, value) {
+        (Boundary::Projection, PropertyValue::UnsupportedDocument(_)) => {}
+        (Boundary::Projection, PropertyValue::Document(document)) => {
+            document.validate_structure()?;
+        }
+        _ => value.validate_shape()?,
+    }
     validate_property_shape(key, value.property_type(), cardinality)?;
     let Some(item) = definition(key) else {
         return Ok(());
     };
-    // The value already passed its own shape check, so a document here is a
-    // supported, valid one; what remains is whether it is this key's document.
+    // The value already passed its own shape check, so what remains is
+    // whether it is one this key accepts.
     match (item.shape.value(), value) {
         (PropertyValueSpec::String(StringSpec::OneOf(allowed)), PropertyValue::String(value))
             if !allowed.contains(&value.as_str()) =>
@@ -91,21 +117,16 @@ pub fn validate_property_shape(
 
 /// Validates a field about to be written into canonical storage.
 pub fn validate_property_field(field: &PropertyField) -> Result<(), PropertyError> {
-    validate_property_field_inner(field, false)
+    validate_field(field, Boundary::Write)
 }
 
-/// Validates a field read back out of storage, which may carry a document a
-/// newer core wrote.
-pub(super) fn validate_projected_property_field(
-    field: &PropertyField,
-) -> Result<(), PropertyError> {
-    validate_property_field_inner(field, true)
+/// Validates a field projected out of merged storage, which may carry a
+/// document a newer core wrote or a query source past the local budget.
+pub fn validate_projected_property_field(field: &PropertyField) -> Result<(), PropertyError> {
+    validate_field(field, Boundary::Projection)
 }
 
-fn validate_property_field_inner(
-    field: &PropertyField,
-    allow_unsupported_document: bool,
-) -> Result<(), PropertyError> {
+fn validate_field(field: &PropertyField, boundary: Boundary) -> Result<(), PropertyError> {
     validate_property_shape(&field.key, field.value_type, field.cardinality)?;
     if field.cardinality == Cardinality::Single && field.values.len() > 1 {
         return Err(PropertyError::TooManySingleValues(field.key.to_string()));
@@ -118,13 +139,7 @@ fn validate_property_field_inner(
                 actual: value.property_type(),
             });
         }
-        // An unsupported document is a valid forward-compatible read
-        // projection, though the strict command validator still rejects
-        // writing it back into canonical storage.
-        if allow_unsupported_document && matches!(value, PropertyValue::UnsupportedDocument(_)) {
-            continue;
-        }
-        validate_property(&field.key, value, field.cardinality)?;
+        validate_value(&field.key, value, field.cardinality, boundary)?;
     }
     Ok(())
 }
@@ -170,11 +185,28 @@ pub fn validate_property_write(
 
 #[cfg(test)]
 mod tests {
-    use super::super::QUERY_PROPERTY_KEY;
+    use super::super::{MAX_QUERY_SOURCE_BYTES, PropertyDocument, QUERY_PROPERTY_KEY};
     use super::*;
 
     fn key(value: &str) -> PropertyKey {
         PropertyKey::new(value).unwrap()
+    }
+
+    #[test]
+    fn a_merged_query_source_past_the_budget_projects_but_cannot_be_written() {
+        let field = PropertyField {
+            key: key(QUERY_PROPERTY_KEY),
+            value_type: PropertyType::Document,
+            cardinality: Cardinality::Single,
+            values: vec![PropertyValue::Document(PropertyDocument::default_query(
+                "x".repeat(MAX_QUERY_SOURCE_BYTES + 2),
+            ))],
+        };
+        assert!(validate_projected_property_field(&field).is_ok());
+        assert!(matches!(
+            validate_property_field(&field),
+            Err(PropertyError::StringTooLong)
+        ));
     }
 
     #[test]

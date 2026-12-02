@@ -20,8 +20,9 @@ pub use error::PropertyError;
 pub use query::{MAX_QUERY_SOURCE_BYTES, QUERY_PLAN_LIMIT, QueryPlan};
 pub use registry::{REGISTRY, REGISTRY_VERSION, definition, registry_fixture};
 pub use rules::{
-    property_copy_policy, validate_property, validate_property_field, validate_property_shape,
-    validate_property_target, validate_property_write,
+    property_copy_policy, validate_projected_property_field, validate_property,
+    validate_property_field, validate_property_shape, validate_property_target,
+    validate_property_write,
 };
 pub use spec::{
     DocumentSpec, MissingRank, MomentSpec, PropertyAccess, PropertyCopyPolicy, PropertyOrdering,

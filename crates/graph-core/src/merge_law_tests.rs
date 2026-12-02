@@ -2017,3 +2017,84 @@ fn local_query_source_growth_remains_bounded() {
         .unwrap_err();
     assert!(matches!(error, CoreError::TextTooLong));
 }
+
+#[test]
+fn concurrent_page_query_source_growth_keeps_the_query_and_reports_the_overflow() {
+    let graph_id = GraphId::new("merge-law-page-query-source-limit").unwrap();
+    let page_id = PageId::new("query-page").unwrap();
+    let owner = QueryOwner::Page {
+        id: page_id.clone(),
+    };
+    let view_id = QueryViewId::new("all").unwrap();
+    let harness = MergeLawHarness::with_ancestor(graph_id, |ancestor| {
+        ancestor.execute(Command::EnsurePage {
+            page_id: page_id.clone(),
+            title: "Query page".into(),
+        });
+        ancestor.execute(Command::SetQuerySource {
+            owner: owner.clone(),
+            view_id: view_id.clone(),
+            source: "x".repeat(65_534),
+        });
+    });
+
+    // Each branch stays within the local budget; the merge does not. The
+    // merged query is still the page's query, and the overflow is data.
+    let outcome = harness.observe(
+        |left| {
+            left.execute(Command::SpliceQuerySource {
+                owner: owner.clone(),
+                view_id: view_id.clone(),
+                index: 0,
+                delete: 0,
+                insert: "LL".into(),
+            });
+        },
+        |right| {
+            right.execute(Command::SpliceQuerySource {
+                owner: owner.clone(),
+                view_id: view_id.clone(),
+                index: 65_534,
+                delete: 0,
+                insert: "RR".into(),
+            });
+        },
+    );
+    let MergeLawOutcome::Converged {
+        conflicts,
+        quarantined,
+        page_properties,
+        ..
+    } = outcome
+    else {
+        panic!("merge law is not total and deterministic\nactual: {outcome:#?}");
+    };
+    assert_eq!(
+        conflicts,
+        vec![GraphConflict::TextLimitExceeded {
+            target: TextTarget::QuerySource {
+                owner,
+                view_id: view_id.clone(),
+            },
+            actual_bytes: 65_538,
+            limit: 65_536,
+        }]
+    );
+    assert!(quarantined.is_empty());
+    let query = page_properties
+        .into_iter()
+        .find_map(|(candidate, fields)| (candidate == page_id).then_some(fields))
+        .expect("projection keeps the page")
+        .into_iter()
+        .find(|field| field.key.as_str() == domain::QUERY_PROPERTY_KEY)
+        .expect("projection keeps the page's query");
+    let [PropertyValue::Document(document)] = query.values.as_slice() else {
+        panic!("the page's query is a document: {query:#?}");
+    };
+    let view = document
+        .views
+        .iter()
+        .find(|view| view.id == view_id)
+        .expect("the merged view is projected");
+    assert_eq!(view.definition.source.len(), 65_538);
+}
