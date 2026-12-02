@@ -189,8 +189,10 @@ impl From<sqlx::Error> for AuthError {
     }
 }
 
+/// Sessions: issuing, verifying, and ending them, and the signed-in
+/// account's own password.
 #[async_trait]
-pub trait IdentityService: Send + Sync + 'static {
+pub trait SessionAuthority: Send + Sync + 'static {
     /// Resolves a bounded, revocable transport credential into a stable account.
     /// Verification remains asynchronous so revocation and account status are
     /// authoritative for long-lived WebSocket sessions.
@@ -209,6 +211,12 @@ pub trait IdentityService: Send + Sync + 'static {
         current_password: &str,
         new_password: &str,
     ) -> Result<(), AuthError>;
+}
+
+/// Accounts: administration by an administrator, and username lookups for
+/// graph membership.
+#[async_trait]
+pub trait AccountDirectory: Send + Sync + 'static {
     async fn list_accounts(&self, actor: &Principal) -> Result<Vec<AccountView>, AuthError>;
     async fn create_account(
         &self,
@@ -233,6 +241,11 @@ pub trait IdentityService: Send + Sync + 'static {
     async fn resolve_username(&self, username: &str) -> Result<String, AuthError>;
     async fn username_for(&self, account_id: &str) -> Result<Option<String>, AuthError>;
 }
+
+/// The whole identity service, as the API uses it.
+pub trait IdentityService: SessionAuthority + AccountDirectory {}
+
+impl<T: SessionAuthority + AccountDirectory> IdentityService for T {}
 
 #[cfg(test)]
 mod tests {

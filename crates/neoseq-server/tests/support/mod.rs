@@ -6,8 +6,8 @@ use async_trait::async_trait;
 use domain::{Command, CommandEnvelope, CommandId, GraphId, PageId};
 use graph_core::{GraphCore, SCHEMA_VERSION};
 use neoseq_server::{
-    AccountPatch, AccountStatus, AccountView, AuthError, GraphRole, IdentityService, LoginSession,
-    Metrics, Principal, RoomConfig, RoomManager, ServerRole, SessionPurpose,
+    AccountDirectory, AccountPatch, AccountStatus, AccountView, AuthError, GraphRole, LoginSession,
+    Metrics, Principal, RoomConfig, RoomManager, ServerRole, SessionAuthority, SessionPurpose,
 };
 use std::sync::{
     Arc,
@@ -58,7 +58,7 @@ impl TestIdentity {
 }
 
 #[async_trait]
-impl IdentityService for TestIdentity {
+impl SessionAuthority for TestIdentity {
     async fn verify(&self, token: &str) -> Result<Principal, AuthError> {
         match token {
             OWNER_TOKEN => Ok(Self::principal(OWNER, OWNER_USERNAME)),
@@ -107,7 +107,10 @@ impl IdentityService for TestIdentity {
     ) -> Result<(), AuthError> {
         Err(AuthError::Forbidden)
     }
+}
 
+#[async_trait]
+impl AccountDirectory for TestIdentity {
     async fn list_accounts(&self, _actor: &Principal) -> Result<Vec<AccountView>, AuthError> {
         Err(AuthError::Forbidden)
     }
