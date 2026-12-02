@@ -36,5 +36,5 @@ pub use runtime::{
     COMPACT_TAIL_BYTES, COMPACT_TAIL_UPDATES, Completion, DEFAULT_EVENT_CAPACITY, Effect, Executed,
     FRAME_UPDATE_BYTES, FRAME_UPDATES, GraphRuntime, Machine, OutboundUpdate, OutboxRecord,
     Outcome, Recovery, RuntimeError, RuntimeStorage, StoredReplica, StoredState, SyncState,
-    apply_index_changes, checkpoint_through, perform, query_code, run,
+    checkpoint_through, perform, query_code, run,
 };

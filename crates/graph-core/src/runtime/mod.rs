@@ -615,7 +615,7 @@ impl Machine for GraphRuntime {
 
 /// Advances a disposable query index to the core's current committed revision,
 /// rebuilding it when a delta does not apply.
-pub fn apply_index_changes(
+fn apply_index_changes(
     core: &GraphCore,
     index: &mut GraphIndex,
     changes: &GraphChangeSet,
