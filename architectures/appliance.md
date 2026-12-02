@@ -94,6 +94,15 @@ than the running image fails closed. PostgreSQL minor releases may replace the
 binary within one major line; major upgrades require an explicit logical
 backup/restore into an image carrying the new major version.
 
+## Controller Organization
+
+The controller is organized by concern: command parsing, environment
+configuration, supervision of the `serve` lifecycle, the embedded PostgreSQL
+cluster, ingress and the readiness contract, backup and restore, process
+identity, and bounded child-process control shared by the others. Ports,
+socket paths, and database names are defined once, and the server bind
+address and embedded database URL are derived from them.
+
 ## Image Construction
 
 `outputs.neoseq-docker` composes the production client and dashboard with the

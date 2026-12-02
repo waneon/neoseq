@@ -92,6 +92,34 @@ service invalidates the live room and revokes connected sessions; missing graphs
 and unauthorized deletion have the same private error response. Offline replicas
 on other devices remain local data and can no longer synchronize.
 
+## Code Organization
+
+Each concern has one owner, and no rule is decided in two places.
+
+- `access` is the graph authorization policy: which membership role on a
+  graph in which status may read, write, or administer it, and which
+  membership changes are allowed. The owner membership is fixed at creation.
+- `identity` owns session policy (which purposes an account may hold and how
+  long each lasts, who may administer accounts) behind two traits: session
+  issuance and verification, and the account directory.
+- `store` is split by aggregate behind narrow traits: the graph catalog,
+  memberships, and the update log. Rooms see only memberships and the update
+  log. Each mutation enforces the `access` policy inside the transaction that
+  acts on it.
+- `room` separates room lifecycle (single-flight reconstruction, restoration,
+  eviction, revocation) from the operations a session performs through its
+  room. A room checks the same policy before touching live state, so a write
+  the log would refuse never reaches the shared document.
+- `api` has one route module per resource: session, accounts, graphs,
+  memberships, checkpoints, live sync, and health. Handlers declare who may
+  call them with an extractor (any session, a client session, an
+  administrator's admin session, or graph access for a named action), so
+  authentication precedes reading the request body. One module maps domain
+  errors to HTTP responses, and the sync module maps room failures to
+  protocol errors.
+- `sync-protocol` decides per-message envelope limits once; the WebSocket
+  decoder and the room both apply them.
+
 ## Wire Protocol
 
 The binary protocol is versioned independently from the CRDT schema.
@@ -222,7 +250,10 @@ Loro operation identity keeps their content import idempotent.
   beyond a private network (the service itself binds plain HTTP behind that
   boundary); bearer/session credentials are never accepted in URL query strings
   or stored in graph updates.
-- Authorization is checked outside the CRDT for every graph operation.
+- Authorization is checked outside the CRDT for every graph operation. A
+  missing graph, a malformed graph ID, and a refused membership share one
+  private response. A valid session of the wrong purpose is refused with the
+  same status on HTTP and on the WebSocket upgrade.
 - Usernames are normalized, bounded identifiers but never relational identity;
   graph membership and audit records use the immutable account ID.
 - Password verification runs on the blocking pool with Argon2id, login failures
