@@ -1,16 +1,17 @@
-// One open graph: its core, the write it has applied but not yet stored, the
-// event ring a session subscribes to, maintenance, and the sync outbox. Every
-// method assumes its caller runs it alone for this graph; see host.ts.
+// One open graph in the browser. The Rust runtime owns the policy: the write
+// applied but not yet stored, the event ring, recovery, checkpoints, outbox
+// frames, remote import order and Base replacement. This class starts each
+// operation, lets the executor perform the storage effects Rust asks for, and
+// shapes the result for the CorePort. Every method assumes its caller runs it
+// alone for this graph; see host.ts.
 
-import { WasmGraphCore, encodeGraphArchive } from "../wasm/neoseq_core.js";
+import { WasmGraphRuntime, WasmRecovery, encodeGraphArchive } from "../wasm/neoseq_core.js";
 import { CORE_PORT_VERSION } from "../generated/core-port";
 import type {
   CloseGraphResponse,
   CommandResult,
   ExecuteRequest,
   ExecuteResponse,
-  GraphEvent,
-  GraphEventKind,
   OpenGraphRequest,
   OpenGraphResponse,
   QueryRequest,
@@ -18,63 +19,36 @@ import type {
   ReadOutlineRequest,
   ReadOutlineResponse,
   ReadResponse,
-  SemanticEvent,
+  RecoveryDto,
+  SaveStatusDto,
   StorageCapabilitiesDto,
   SubscribeRequest,
   SubscribeResponse,
 } from "../generated/core-port";
-import { SCHEMA_VERSION, supportsDocumentSchema } from "../generated/graph-schema";
 import type { GraphChanges } from "../core-port/snapshot";
 import type { OutboxFrame, RemoteReceipt, SavedReceipt, SyncState } from "../core-port/port";
 import type { OutboxMessage } from "../core-worker";
 import { normalizeWasmFailure } from "../core-port/wasm-failure";
 import { randomUUID } from "@/lib/crypto";
 import type { Clock } from "./clock";
-import { encodeSyncMessage } from "./codec";
-import { archiveFailure, asUint8Array, failure, normalizeError, ownedBuffer } from "./errors";
-import { recoverReplica } from "./recovery";
-import {
-  checksum,
-  graphStorageKey,
-  type GraphRepository,
-  type ResolvedOutboxRecord,
-} from "./repository";
+import { archiveFailure, asUint8Array, failure, ownedBuffer } from "./errors";
+import { drive } from "./executor";
+import { graphStorageKey, type GraphRepository } from "./repository";
 
-const COMPACT_TAIL_UPDATES = 128;
-const COMPACT_TAIL_BYTES = 512 * 1024;
-const EVENT_CAPACITY = 64;
-
-// Pending updates travel together, up to half the server's default
-// max_update_bytes and its tail compaction cadence.
-const FRAME_UPDATE_BYTES = 256 * 1024;
-const FRAME_UPDATES = 256;
-
-interface PendingWrite {
-  payload: ArrayBuffer;
-  semantic: SemanticEvent;
-  commandId: string;
-  createdAt: string;
-  baseVersionVector: ArrayBuffer;
-}
+type Completion =
+  | { kind: "saved"; save_status: SaveStatusDto }
+  | { kind: "imported"; local_sequence: number; checksum: string; changes: GraphChanges }
+  | { kind: "frame"; message_id: string | null }
+  | { kind: "closed" | "acknowledged" | "replaced" };
 
 export class GraphRuntime {
-  private events: GraphEvent[] = [];
-  private nextCursor = 1;
-  private pending?: PendingWrite;
-  private remote = false;
-  /** Outbox records the frame in flight carries; its Ack retires them all. */
-  private frame?: { message_id: string; covers: string[] };
-
   private constructor(
     readonly graphId: string,
     readonly storageKey: string,
     readonly replicaId: number,
-    private currentCore: WasmGraphCore,
+    private readonly runtime: WasmGraphRuntime,
     readonly repository: GraphRepository,
     private readonly clock: Clock,
-    /** The last stored update this core contains. A checkpoint covers no more,
-     * however far another tab's writes have advanced the log. */
-    private appliedThrough: number,
   ) {}
 
   /** Opens or creates the replica and recovers it from its Base and Tail. */
@@ -88,95 +62,64 @@ export class GraphRuntime {
     }
     const storageKey = graphStorageKey(request.locator);
     const metadata = await repository.openGraph(request.locator, clock.now(), request.peer_id);
-    if (!supportsDocumentSchema(metadata.schema_version)) {
-      throw failure(
-        "unsupported_schema",
-        `unsupported schema version ${metadata.schema_version}`,
-        false,
-      );
-    }
-    const recovered = await recoverReplica(
-      repository,
-      storageKey,
+    const recovery = new WasmRecovery(
       request.locator.graph_id,
-      metadata,
-      clock,
+      BigInt(metadata.replica_id),
+      metadata.schema_version,
+      clock.now(),
     );
+    await drive(recovery, repository, storageKey);
+    let report: RecoveryDto | undefined;
+    try {
+      report = JSON.parse(recovery.reportJson()) as RecoveryDto;
+    } catch {
+      // A failed recovery has no report; finish throws why.
+    }
+    const core = recovery.finish();
     await repository.normalizeOutbox(storageKey);
     const runtime = new GraphRuntime(
       request.locator.graph_id,
       storageKey,
       metadata.replica_id,
-      recovered.core,
+      core,
       repository,
       clock,
-      recovered.appliedThrough,
     );
-    return { runtime, opened: { summary: runtime.summary(), recovery: recovered.report } };
+    return {
+      runtime,
+      opened: { summary: runtime.summary(), recovery: report as RecoveryDto },
+    };
   }
 
-  /** The live document. Exposed for test controls; callers must not mutate it. */
-  get core(): WasmGraphCore {
-    return this.currentCore;
+  /** The live Rust runtime. Exposed for test controls; callers must not drive it. */
+  get core(): WasmGraphRuntime {
+    return this.runtime;
   }
 
   /** Rejects work that must not run while an applied update is not durable. */
   requireClean(message: string): void {
-    if (this.pending) throw failure("dirty_unsaved", message, true);
+    if (this.runtime.isDirty()) throw failure("dirty_unsaved", message, true);
   }
 
   async execute(request: ExecuteRequest): Promise<ExecuteResponse> {
     if (request.timeout_ms === 0)
       throw failure("command_timeout", "command deadline elapsed before dispatch", true);
-    this.requireClean("retry pending update before another mutation");
-    const baseVersionVector = ownedBuffer(this.core.versionVector());
-    const raw = this.core.executeJson(JSON.stringify(request.command), this.clock.now());
-    const execution = JSON.parse(raw) as {
-      result: CommandResult;
-      changes: GraphChanges;
-      semantic: SemanticEvent;
-    };
-    const update = ownedBuffer(this.core.takeUpdate());
-    if (update.byteLength === 0) {
-      return {
-        result: execution.result,
-        changes: execution.changes,
-        save_status: { status: "unchanged" },
-      };
-    }
-    this.pending = {
-      payload: update,
-      semantic: execution.semantic,
-      commandId: request.command.command_id,
-      createdAt: this.clock.now(),
-      baseVersionVector,
-    };
-    try {
-      const receipt = await this.persistPending();
-      return {
-        result: execution.result,
-        changes: execution.changes,
-        save_status: { status: "saved_locally", ...receipt },
-      };
-    } catch (error) {
-      const detail = normalizeError(error);
-      return {
-        result: execution.result,
-        changes: execution.changes,
-        save_status: {
-          status: "unsaved",
-          error: {
-            ...detail,
-            code: detail.code === "storage_full" ? "storage_full" : "dirty_unsaved",
-          },
-        },
-      };
-    }
+    const executed = JSON.parse(
+      this.runtime.executeJson(JSON.stringify(request.command), this.clock.now()),
+    ) as { result: CommandResult; changes: GraphChanges };
+    const completion = await this.complete();
+    if (completion.kind !== "saved") throw unexpected(completion);
+    return { ...executed, save_status: completion.save_status };
   }
 
   async retryPending(): Promise<SavedReceipt> {
-    const receipt = await this.persistPending();
-    return { status: "saved_locally", ...receipt };
+    this.runtime.retryPending();
+    const completion = await this.complete();
+    if (completion.kind !== "saved") throw unexpected(completion);
+    const status = completion.save_status;
+    return status.status === "saved_locally"
+      ? status
+      : { status: "saved_locally", local_sequence: 0, checksum: "" };
   }
 
   read(): ReadResponse {
@@ -185,43 +128,33 @@ export class GraphRuntime {
 
   readOutline(request: ReadOutlineRequest): ReadOutlineResponse {
     return {
-      outline: JSON.parse(this.core.outlineSnapshotJson(JSON.stringify(request.owner))),
+      outline: JSON.parse(this.runtime.outlineSnapshotJson(JSON.stringify(request.owner))),
     };
   }
 
   query(request: QueryRequest): QueryResponse {
-    this.requireClean("retry pending update before querying");
     try {
-      return { result: JSON.parse(this.core.queryJson(JSON.stringify(request.query))) };
+      return { result: JSON.parse(this.runtime.queryJson(JSON.stringify(request.query))) };
     } catch (error) {
       throw normalizeWasmFailure(error, "invalid_query");
     }
   }
 
   subscribe(request: SubscribeRequest): SubscribeResponse {
-    const latest = this.nextCursor - 1;
-    const oldest = this.events[0]?.cursor ?? this.nextCursor;
-    if (request.after_cursor + 1 < oldest) {
-      return { events: [], next_cursor: latest, resync_required: true };
-    }
-    return {
-      events: this.events.filter((record) => record.cursor > request.after_cursor),
-      next_cursor: latest,
-      resync_required: false,
-    };
+    return JSON.parse(this.runtime.subscribeJson(BigInt(request.after_cursor)));
   }
 
-  /** Runs maintenance and lets go of the core; refused while a write is pending. */
+  /** Checkpoints and lets go of the runtime; refused while a write is pending. */
   async close(): Promise<CloseGraphResponse> {
-    this.requireClean("close rejected while an update is not durable");
-    await this.maybeCompact(true);
-    this.core.free();
+    this.runtime.close(this.clock.now());
+    await this.complete();
+    this.runtime.free();
     return { closed: true };
   }
 
   /** Lets go without maintenance: a tab without the lease never writes storage. */
   release(): void {
-    this.core.free();
+    this.runtime.free();
   }
 
   exportArchive(suggestedName: string): ArrayBuffer {
@@ -229,7 +162,7 @@ export class GraphRuntime {
     try {
       return ownedBuffer(
         encodeGraphArchive(
-          this.core.exportSnapshot(),
+          this.runtime.exportSnapshot(),
           this.graphId,
           `archive-${randomUUID()}`,
           this.clock.now(),
@@ -247,7 +180,7 @@ export class GraphRuntime {
 
   /** From now on each local update also enters the outbox. */
   configureSync(): void {
-    this.remote = true;
+    this.runtime.configureSync();
   }
 
   async syncState(): Promise<SyncState> {
@@ -255,7 +188,7 @@ export class GraphRuntime {
     const metadata = await this.repository.metadata(this.storageKey);
     const sync = await this.repository.syncState(this.storageKey);
     return {
-      version_vector: [...this.core.versionVector()],
+      version_vector: [...this.runtime.versionVector()],
       pending,
       replica_id: this.replicaId,
       history_epoch: metadata.history_epoch,
@@ -278,60 +211,29 @@ export class GraphRuntime {
 
   /** Encodes the oldest pending updates as one Update frame. */
   async nextSyncFrame(): Promise<OutboxFrame | null> {
-    const pending = await this.repository.outbox(this.storageKey, FRAME_UPDATES);
-    const [first] = pending;
-    if (!first) return null;
-    let bytes = first.payload.byteLength;
-    let records = 1;
-    while (records < pending.length) {
-      bytes += pending[records].payload.byteLength;
-      if (bytes > FRAME_UPDATE_BYTES) break;
-      records++;
-    }
-    const carried = pending.slice(0, records);
-    const merged = records > 1 ? this.mergeUpdates(carried) : undefined;
-    const update = merged ? ownedBuffer(merged) : first.payload;
-    const covered = merged ? carried : [first];
-    const message_id = merged ? await checksum(update) : first.message_id;
-    this.frame = { message_id, covers: covered.map((record) => record.message_id) };
-    const metadata = await this.repository.metadata(this.storageKey);
-    const frame = encodeSyncMessage({
-      Update: {
-        message_id,
-        base_version_vector: [...new Uint8Array(first.base_version_vector)],
-        bytes: [...new Uint8Array(update)],
-        history_epoch: metadata.history_epoch,
-      },
-    });
-    return { message_id, frame };
+    this.runtime.nextFrame();
+    const completion = await this.complete();
+    if (completion.kind !== "frame") throw unexpected(completion);
+    if (!completion.message_id) return null;
+    return { message_id: completion.message_id, frame: ownedBuffer(this.runtime.takeFrame()) };
   }
 
   async acknowledge(messageId: string): Promise<void> {
-    const frame = this.frame?.message_id === messageId ? this.frame : undefined;
-    await this.repository.acknowledge(this.storageKey, frame?.covers ?? [messageId]);
-    if (frame && this.frame === frame) this.frame = undefined;
+    this.runtime.acknowledge(messageId);
+    await this.complete();
   }
 
-  /** Stores a server update, then applies it: the log is never behind memory. */
+  /** Validates, stores, then applies a server update. */
   async importRemote(payload: ArrayBuffer | Uint8Array): Promise<RemoteReceipt> {
-    this.requireClean("save the local update before importing remote state");
-    const bytes = asUint8Array(payload);
-    this.core.validateUpdate(bytes);
-    const receipt = await this.repository.appendUpdate(
-      this.storageKey,
-      ownedBuffer(bytes),
-      this.clock.now(),
-    );
-    const changes = JSON.parse(this.core.importUpdate(bytes)) as GraphChanges;
-    this.appliedThrough = Math.max(this.appliedThrough, receipt.local_sequence);
-    this.push("remote", { type: "remote_imported" });
-    this.push("remote", { type: "saved_locally", ...receipt });
-    try {
-      await this.maybeCompact();
-    } catch {
-      // Import is already durable; checkpoint maintenance can retry later.
-    }
-    return { status: "saved_locally", ...receipt, changes };
+    this.runtime.importRemote(asUint8Array(payload), this.clock.now());
+    const completion = await this.complete();
+    if (completion.kind !== "imported") throw unexpected(completion);
+    return {
+      status: "saved_locally",
+      local_sequence: completion.local_sequence,
+      checksum: completion.checksum,
+      changes: completion.changes,
+    };
   }
 
   /** Bootstrap only: adopts the server's checkpoint as this replica's Base. */
@@ -340,117 +242,26 @@ export class GraphRuntime {
     historyEpoch: number,
     serverVersionVectorBytes: ArrayBuffer | Uint8Array,
   ): Promise<void> {
-    this.requireClean("save the local update before replacing history");
-    // Only bootstrap may replace the replica. A based document owns offline
-    // operations, undo and UI drafts that cannot be reconstructed across GC.
-    const sync = await this.repository.syncState(this.storageKey);
-    if (sync.server_base || (await this.repository.countPending(this.storageKey)) > 0) {
-      throw failure("resync_required", "server history changed; local replica is preserved", false);
-    }
-    const checkpoint = ownedBuffer(asUint8Array(checkpointBytes));
-    const serverVersionVector = ownedBuffer(asUint8Array(serverVersionVectorBytes));
-    const candidate = WasmGraphCore.fromSnapshot(
-      this.graphId,
-      BigInt(this.replicaId),
-      new Uint8Array(checkpoint),
+    this.runtime.replaceHistory(
+      asUint8Array(checkpointBytes),
+      BigInt(historyEpoch),
+      asUint8Array(serverVersionVectorBytes),
+      this.clock.now(),
     );
-    candidate.resetLocalHistory();
-    try {
-      this.appliedThrough = await this.repository.replaceHistory(
-        this.storageKey,
-        checkpoint,
-        historyEpoch,
-        serverVersionVector,
-        new ArrayBuffer(0),
-        SCHEMA_VERSION,
-        this.clock.now(),
-      );
-    } catch (error) {
-      candidate.free();
-      throw error;
-    }
-    this.currentCore.free();
-    this.currentCore = candidate;
-    this.push("remote", { type: "remote_imported" });
+    await this.complete();
   }
 
   private summary(): OpenGraphResponse["summary"] {
-    return JSON.parse(this.core.summaryJson());
+    return JSON.parse(this.runtime.summaryJson());
   }
 
-  private async persistPending(): Promise<{ local_sequence: number; checksum: string }> {
-    const pending = this.pending;
-    if (!pending) return { local_sequence: 0, checksum: "" };
-    const receipt = await this.repository.appendUpdate(
-      this.storageKey,
-      pending.payload,
-      pending.createdAt,
-      this.remote ? { base_version_vector: pending.baseVersionVector } : undefined,
-    );
-    this.push("local", {
-      type: "semantic",
-      name: pending.semantic,
-      command_id: pending.commandId,
-    });
-    this.push("local", { type: "saved_locally", ...receipt });
-    this.pending = undefined;
-    this.appliedThrough = Math.max(this.appliedThrough, receipt.local_sequence);
-    try {
-      await this.maybeCompact();
-    } catch {
-      // The update is already durable. Maintenance is retried on the next
-      // threshold or clean close and must not turn a saved command into an
-      // ambiguous dirty write.
-    }
-    return receipt;
+  /** Performs the effects of the operation just started and returns its result. */
+  private async complete(): Promise<Completion> {
+    await drive(this.runtime, this.repository, this.storageKey);
+    return JSON.parse(this.runtime.finish()) as Completion;
   }
+}
 
-  private async maybeCompact(force = false): Promise<void> {
-    if (this.pending) return;
-    // The stored counters cover exactly the Tail newer than the current Base,
-    // so deciding never reads the Tail back.
-    const metadata = await this.repository.metadata(this.storageKey);
-    if (
-      !force &&
-      metadata.tail_count < COMPACT_TAIL_UPDATES &&
-      metadata.tail_bytes < COMPACT_TAIL_BYTES
-    ) {
-      return;
-    }
-    const through = this.appliedThrough;
-    if (through <= metadata.compacted_through) return;
-    const checkpoint = ownedBuffer(
-      this.remote ? this.core.exportSnapshot() : this.core.exportGcCheckpoint(),
-    );
-    // Validate the exact bytes before the atomic pointer swap. Recovery never
-    // has to discover that a maintenance checkpoint was malformed.
-    WasmGraphCore.fromSnapshot(
-      this.graphId,
-      BigInt(this.replicaId),
-      new Uint8Array(checkpoint),
-    ).free();
-    await this.repository.installCheckpoint(
-      this.storageKey,
-      checkpoint,
-      through,
-      SCHEMA_VERSION,
-      this.clock.now(),
-    );
-  }
-
-  private mergeUpdates(records: ResolvedOutboxRecord[]): Uint8Array | undefined {
-    const payloads = new Uint8Array(records.reduce((sum, r) => sum + r.payload.byteLength, 0));
-    let offset = 0;
-    for (const record of records) {
-      payloads.set(new Uint8Array(record.payload), offset);
-      offset += record.payload.byteLength;
-    }
-    const lengths = Uint32Array.from(records, (record) => record.payload.byteLength);
-    return this.core.mergeUpdates(payloads, lengths);
-  }
-
-  private push(source: GraphEvent["source"], kind: GraphEventKind): void {
-    this.events.push({ cursor: this.nextCursor++, source, kind });
-    while (this.events.length > EVENT_CAPACITY) this.events.shift();
-  }
+function unexpected(completion: Completion) {
+  return failure("internal", `the runtime finished a ${completion.kind} operation`, false);
 }
