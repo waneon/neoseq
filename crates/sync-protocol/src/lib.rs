@@ -235,15 +235,10 @@ fn is_content_id(value: &str) -> bool {
 }
 
 fn validate_update_identity(message: &Message) -> Result<(), ProtocolError> {
-    if let Message::Update(update) = message
-        && !update.message_id.matches(&update.bytes)
-    {
-        return Err(ProtocolError::new(
-            ErrorCode::InvalidUpdate,
-            "update content id does not match its bytes",
-        ));
+    match message {
+        Message::Update(update) => update.validate_identity(),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 pub fn encode(message: &Message, max_frame_bytes: usize) -> Result<Vec<u8>, ProtocolError> {
@@ -302,49 +297,90 @@ pub fn decode(frame: &[u8], max_frame_bytes: usize) -> Result<Message, ProtocolE
     Ok(message)
 }
 
+/// Longest session ID a hello may carry, in bytes.
+pub const MAX_SESSION_ID_BYTES: usize = 128;
+/// Longest encoded Loro version vector a hello or update may carry.
+pub const MAX_VERSION_VECTOR_BYTES: usize = 16_384;
+
+pub fn validate_session_id(session_id: &str) -> Result<(), ProtocolError> {
+    if session_id.is_empty() || session_id.len() > MAX_SESSION_ID_BYTES {
+        Err(ProtocolError::new(
+            ErrorCode::InvalidMessage,
+            "invalid hello metadata",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+impl Hello {
+    pub fn validate(&self) -> Result<(), ProtocolError> {
+        validate_session_id(&self.session_id)?;
+        if self.version_vector.len() > MAX_VERSION_VECTOR_BYTES {
+            return Err(ProtocolError::new(
+                ErrorCode::InvalidMessage,
+                "invalid hello metadata",
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Update {
+    /// Checks the envelope limits and that the content ID names the bytes.
+    pub fn validate(&self, limits: Limits) -> Result<(), ProtocolError> {
+        if self.base_version_vector.len() > MAX_VERSION_VECTOR_BYTES {
+            return Err(ProtocolError::new(
+                ErrorCode::InvalidMessage,
+                "invalid update metadata",
+            ));
+        }
+        if self.bytes.len() > limits.max_update_bytes as usize {
+            return Err(ProtocolError::new(
+                ErrorCode::UpdateTooLarge,
+                "update exceeds negotiated limit",
+            ));
+        }
+        self.validate_identity()
+    }
+
+    fn validate_identity(&self) -> Result<(), ProtocolError> {
+        if self.message_id.matches(&self.bytes) {
+            Ok(())
+        } else {
+            Err(ProtocolError::new(
+                ErrorCode::InvalidUpdate,
+                "update content id does not match its bytes",
+            ))
+        }
+    }
+}
+
+impl Presence {
+    pub fn validate(&self, limits: Limits) -> Result<(), ProtocolError> {
+        if self.payload.len() > limits.max_presence_bytes as usize {
+            return Err(ProtocolError::new(
+                ErrorCode::PresenceTooLarge,
+                "presence exceeds negotiated limit",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Applies the negotiated limits to a decoded message. The server's room
+/// applies the same per-message checks to messages that reach it directly.
 pub fn validate_message(message: &Message, limits: Limits) -> Result<(), ProtocolError> {
     match message {
-        Message::Hello(hello) => {
-            if hello.session_id.is_empty()
-                || hello.session_id.len() > 128
-                || hello.version_vector.len() > 16_384
-            {
-                return Err(ProtocolError::new(
-                    ErrorCode::InvalidMessage,
-                    "invalid hello metadata",
-                ));
-            }
-        }
-        Message::Update(update) => {
-            if update.base_version_vector.len() > 16_384 {
-                return Err(ProtocolError::new(
-                    ErrorCode::InvalidMessage,
-                    "invalid update metadata",
-                ));
-            }
-            if update.bytes.len() > limits.max_update_bytes as usize {
-                return Err(ProtocolError::new(
-                    ErrorCode::UpdateTooLarge,
-                    "update exceeds negotiated limit",
-                ));
-            }
-            validate_update_identity(message)?;
-        }
-        Message::Presence(presence) => {
-            if presence.payload.len() > limits.max_presence_bytes as usize {
-                return Err(ProtocolError::new(
-                    ErrorCode::PresenceTooLarge,
-                    "presence exceeds negotiated limit",
-                ));
-            }
-        }
+        Message::Hello(hello) => hello.validate(),
+        Message::Update(update) => update.validate(limits),
+        Message::Presence(presence) => presence.validate(limits),
         Message::Welcome(_)
         | Message::Ack(_)
         | Message::Error(_)
         | Message::ResyncRequired(_)
-        | Message::Heartbeat { .. } => {}
+        | Message::Heartbeat { .. } => Ok(()),
     }
-    Ok(())
 }
 
 #[cfg(test)]
