@@ -30,6 +30,8 @@ pub const PEER_USERNAME: &str = "peer";
 pub const INVITED_USERNAME: &str = "invited-editor";
 pub const OWNER_TOKEN: &str = "session-owner";
 pub const PEER_TOKEN: &str = "session-peer";
+/// An administrator's admin session, valid only for account management.
+pub const ADMIN_TOKEN: &str = "session-admin";
 
 #[derive(Default)]
 pub struct TestIdentity;
@@ -61,6 +63,11 @@ impl IdentityService for TestIdentity {
         match token {
             OWNER_TOKEN => Ok(Self::principal(OWNER, OWNER_USERNAME)),
             PEER_TOKEN => Ok(Self::principal(PEER, PEER_USERNAME)),
+            ADMIN_TOKEN => Ok(Principal {
+                server_role: ServerRole::Admin,
+                purpose: SessionPurpose::Admin,
+                ..Self::principal(OWNER, OWNER_USERNAME)
+            }),
             _ => Err(AuthError::Invalid),
         }
     }
