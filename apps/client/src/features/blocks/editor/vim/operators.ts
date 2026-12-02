@@ -31,17 +31,23 @@ function isTextOperator(operator: VimOperator | null): operator is TextOperator 
   return operator === "delete" || operator === "change";
 }
 
-/** Apply a text operator to `from..to`; delete stays in Normal, change enters Insert. */
+/**
+ * Apply a text operator to `from..to`. Delete stays in Normal and change
+ * enters Insert, even over an empty range such as `c$` on an empty line. A
+ * missing range means the motion or object failed, and the command aborts.
+ */
 export function applyTextOperator(
   operator: TextOperator,
   snapshot: VimSnapshot,
   range: { from: number; to: number } | null,
 ): VimInterpretation {
-  if (!range || range.from === range.to) return handled(normalState());
+  if (!range) return handled(normalState());
   const changing = operator === "change";
-  return editing(snapshot, changing ? insertState() : normalState(), [
-    editEffect(snapshot, range.from, range.to, "", changing),
-  ]);
+  return editing(
+    snapshot,
+    changing ? insertState() : normalState(),
+    range.to > range.from ? [editEffect(snapshot, range.from, range.to, "", changing)] : [],
+  );
 }
 
 /** The range an operator takes over the motion `key`, or null when none applies. */

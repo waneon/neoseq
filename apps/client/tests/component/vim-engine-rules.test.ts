@@ -62,4 +62,17 @@ describe("Vim engine rules shared across commands", () => {
     ]);
     expect(press(snapshot("one two", 4), "d", "w").effects[0]).toMatchObject({ from: 4, to: 7 });
   });
+
+  it("treats D and C as d$ and c$, counts and empty lines included", () => {
+    const twoLines = snapshot("ab\ncd\nef", 1);
+    expect(press(twoLines, "2", "D").effects).toEqual(press(twoLines, "2", "d", "$").effects);
+    expect(press(twoLines, "2", "D").effects[0]).toMatchObject({ from: 1, to: 5 });
+
+    const emptyLine = snapshot("ab\n\ncd", 3);
+    for (const keys of [["C"], ["c", "$"]]) {
+      const changed = press(emptyLine, ...keys);
+      expect(changed.state.mode).toBe("insert");
+      expect(changed.effects).toEqual([]);
+    }
+  });
 });

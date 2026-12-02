@@ -1,13 +1,6 @@
 // Normal mode: motions, mode entries and single-key commands.
 
-import {
-  caretEffect,
-  editEffect,
-  editing,
-  handled,
-  surfaceEffect,
-  type VimInterpretation,
-} from "./effects";
+import { caretEffect, editing, handled, surfaceEffect, type VimInterpretation } from "./effects";
 import { commandCount, countDigit, type VimKey } from "./keys";
 import { delegatedWordMotion, motionFor } from "./motions";
 import { applyTextOperator, operatorForKey, operatorMotionRange } from "./operators";
@@ -20,7 +13,7 @@ import {
   type VimSnapshot,
   type VimState,
 } from "./state";
-import { firstNonBlank, lineEnd, lineStart, nextBoundary } from "./text";
+import { firstNonBlank, lineEnd, lineStart, stepRight } from "./text";
 
 function enterInsert(snapshot: VimSnapshot, key: "i" | "a" | "I" | "A"): VimInterpretation {
   const { value } = snapshot;
@@ -29,7 +22,7 @@ function enterInsert(snapshot: VimSnapshot, key: "i" | "a" | "I" | "A"): VimInte
     key === "i"
       ? position
       : key === "a"
-        ? Math.min(lineEnd(value, position), nextBoundary(value, position))
+        ? stepRight(value, position, "line-end")
         : key === "I"
           ? firstNonBlank(value, position)
           : lineEnd(value, position);
@@ -89,12 +82,10 @@ export function interpretNormal(
     return applyTextOperator("delete", snapshot, operatorMotionRange(snapshot, "l", count, null));
   }
   if (key.key === "D" || key.key === "C") {
-    const to = lineEnd(snapshot.value, caret);
-    const changing = key.key === "C";
-    return editing(
+    return applyTextOperator(
+      key.key === "D" ? "delete" : "change",
       snapshot,
-      changing ? insertState() : normalState(),
-      to > caret ? [editEffect(snapshot, caret, to, "", changing)] : [],
+      operatorMotionRange(snapshot, "$", count, null),
     );
   }
 
