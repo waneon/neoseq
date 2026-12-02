@@ -49,7 +49,9 @@ export function motionKey(key: string): string {
   }
 }
 
-const COUNT_DIGITS = 4;
+/** The largest count a command repeats by, however its counts were typed. */
+const MAX_COUNT = 9999;
+const COUNT_DIGITS = String(MAX_COUNT).length;
 
 /** The state with `key` appended to its count, or null when `key` is no count digit. */
 export function countDigit(state: VimState, key: VimKey): VimState | null {
@@ -58,12 +60,12 @@ export function countDigit(state: VimState, key: VimKey): VimState | null {
   return { ...state, count: `${state.count}${key.key}`.slice(0, COUNT_DIGITS) };
 }
 
-function typedCount(value: string): number {
-  if (!value) return 1;
-  return Math.max(1, Math.min(Number.parseInt(value, 10), 9999));
-}
-
-/** The repeat count of the command `state` completes, including an operator's count. */
+/**
+ * The repeat count of the command `state` completes. A count typed before an
+ * operator multiplies the one typed after it, as in `2d3w`, and the product
+ * keeps the same ceiling as either count alone.
+ */
 export function commandCount(state: VimState): number {
-  return state.operatorCount * typedCount(state.count);
+  const typed = state.count ? Number.parseInt(state.count, 10) : 1;
+  return Math.max(1, Math.min(state.operatorCount * typed, MAX_COUNT));
 }

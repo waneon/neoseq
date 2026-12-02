@@ -63,6 +63,18 @@ describe("Vim engine rules shared across commands", () => {
     expect(press(snapshot("one two", 4), "d", "w").effects[0]).toMatchObject({ from: 4, to: 7 });
   });
 
+  it("caps a counted operator's count like a single count", () => {
+    expect(press(snapshot("one"), "9", "9", "9", "9", "9", "d", "d").effects).toEqual([
+      { kind: "surface", command: { type: "delete-unit", count: 9999 } },
+    ]);
+    expect(
+      press(snapshot("one"), "9", "9", "9", "9", "d", "9", "9", "9", "9", "d").effects,
+    ).toEqual([{ kind: "surface", command: { type: "delete-unit", count: 9999 } }]);
+    expect(press(snapshot("one"), "2", "d", "3", "d").effects).toEqual([
+      { kind: "surface", command: { type: "delete-unit", count: 6 } },
+    ]);
+  });
+
   it("treats D and C as d$ and c$, counts and empty lines included", () => {
     const twoLines = snapshot("ab\ncd\nef", 1);
     expect(press(twoLines, "2", "D").effects).toEqual(press(twoLines, "2", "d", "$").effects);
