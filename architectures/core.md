@@ -49,6 +49,10 @@ keeps every decision about stored data in one place:
 - `history` owns local undo and redo, `changes` tracks what a command or import
   changed and publishes it, and `core` orchestrates execution, import and
   export. `server_graph` is the minimal room document for synchronization.
+- `runtime` owns how one open replica keeps its document, storage and
+  subscribers in step: recovery, the pending write, the event ring, checkpoint
+  policy, outbox frames, remote import order and Base replacement. It performs
+  no I/O; see [Graph Runtime](#graph-runtime).
 
 One admission rule decides which record a command may target. Commands about a
 page require a page and commands about a tag require a tag. Outline owners,
@@ -260,11 +264,12 @@ Its lifecycle is:
    replica ID persisted by the platform repository;
 2. validate the document schema;
 3. establish a fresh local undo boundary at the recovered causal frontier;
-4. rebuild the RDF index from the validated Loro snapshot, then emit the initial view;
+4. emit the initial view; the RDF index is built on the first query;
 5. accept local commands and remote imports;
-6. periodically compact storage with a shallow checkpoint for local-only graphs
-   or a retained-history snapshot for remote replicas, preserving the live core;
-7. flush pending persistence work on suspension/close.
+6. compact storage when the stored Tail counters cross a threshold, with a
+   shallow checkpoint for local-only graphs or a retained-history snapshot for
+   synced replicas, preserving the live core;
+7. checkpoint on close, refusing to close while a write is pending.
 
 A successfully planned command is applied as one Loro transaction. The runtime
 groups all of its operations into one local undo item, exports one binary update,
@@ -281,14 +286,33 @@ the core never chooses a route, scrolls, or focuses UI. See
 [`history-navigation.md`](history-navigation.md) for the contract and client
 policy.
 
-The implementation expresses the actor boundary as the single-owner
-`GraphRuntime<R, C>` message loop. Its mutable receiver serializes execute,
-remote import, snapshot read, and subscription work on native and Wasm without
-exposing a lock or Loro container. The generic repository and clock ports have
-deterministic in-memory adapters; durable runtimes use the platform persistence
-boundary. In the browser, a TypeScript `GraphRuntime` in the Worker plays this
-role around the Wasm core, with a mailbox per open graph as its serialization
-boundary; see [`clients.md`](clients.md).
+The runtime is a sans-IO state machine and the single owner of this policy on
+every platform. An operation either finishes at once or asks its host for
+storage work as an effect: read the Bases or the Tail, append an update, read
+the stored counters, install a checkpoint, quarantine or repair records, read
+or acknowledge the outbox, or replace the Base. The host performs the effect
+and reports the outcome; when nothing more is asked, the operation's result is
+ready. Recovery is a machine of its own with the same protocol, and yields the
+runtime. Time is an input of each operation. The native adapter performs
+effects with SQLite in one synchronous loop; the browser Worker performs them
+asynchronously against IndexedDB, with a mailbox per open graph as its
+serialization boundary (see [`clients.md`](clients.md)).
+
+The rules the runtime decides once:
+
+- A Base covers what this replica's document has applied, never the end of the
+  log, which another tab or process may have advanced.
+- Compaction is decided only from the stored counters of the Tail newer than
+  the current Base, so rows kept for the fallback Base never trigger it and the
+  Tail is never read back to decide.
+- A maintenance checkpoint is validated before storage swaps to it. Its failure
+  after a save leaves the save acknowledged; on close it fails the close.
+- A remote update is validated, stored, then applied. A rejected or unstored
+  update leaves the document unchanged and never enters the pending state.
+- Several pending outbox entries travel as one merged Update frame under its
+  own content identity, and that frame's acknowledgement retires all of them.
+- Bootstrap replaces the Base only for a replica with no server Base and no
+  unsent updates; otherwise the caller must resynchronize.
 
 Durable runtimes add a pending-write state. A command mutates the owned CRDT, but its
 semantic and `SavedLocally` events are withheld until append commits. On failure
@@ -314,10 +338,10 @@ mutation, before touching the disposable query index. An index update failure
 therefore invalidates only the index; it cannot erase durability responsibility
 or reverse command success, and the next query rebuilds from canonical state.
 
-Pending publication is a sum of local `{SemanticEvent, CommandId}` and remote
-import, so a remote write cannot accidentally carry local semantic metadata.
-The serialized event spelling remains stable, but arbitrary strings are not a
-core state.
+Only a local command can be pending, and it carries its `{SemanticEvent,
+CommandId}`; a stored remote import emits `RemoteImported` instead, so a remote
+write cannot carry local semantic metadata. The serialized event spelling
+remains stable, but arbitrary strings are not a core state.
 
 The core exposes full snapshots for history-preserving interchange and shallow
 GC checkpoints for coordinated retention. Platform code may install a shallow

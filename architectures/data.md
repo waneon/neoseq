@@ -187,7 +187,8 @@ merge outcomes; timestamps are user metadata, not ordering authorities.
 
 ## Repository Contract
 
-The core persistence port stores:
+The graph runtime asks its host for storage work as effects over these records
+(see [`core.md`](core.md#graph-runtime)); SQLite and IndexedDB perform them:
 
 ```text
 GraphMetadata
@@ -226,9 +227,10 @@ validated, preserving the exact last valid frontier. Once an update is invalid o
 causal dependencies, that record and the remaining Tail form one corrupt suffix.
 Recovery atomically installs a checkpoint at the last valid frontier, moves the
 suffix to quarantine, and removes it from active history without reusing sequence
-numbers. If checkpoints exist but none are valid, open fails explicitly. After
-recovery, the runtime establishes a fresh local undo boundary at the accepted
-frontier.
+numbers. If checkpoints exist but none are valid, open fails explicitly. A
+replica without a Base, or with one stored under an older document schema, gets
+a current Base covering exactly what recovery applied. After recovery, the
+runtime establishes a fresh local undo boundary at the accepted frontier.
 
 Recovery state is a Base checkpoint plus its verified Tail updates. A normal
 snapshot retains operation history for interchange. A GC checkpoint is a Loro
@@ -241,8 +243,8 @@ Local-only graphs install a GC checkpoint after 128 uncompacted Tail records or
 advance are one transaction. Exactly the current and prior Base are retained.
 The metadata Tail counters describe only updates newer than the current Base;
 rows retained solely for the prior Base's fallback generation do not trigger
-another compaction. The native and browser runtimes both decide from these
-counters after an append and never read the Tail back to decide.
+another compaction. The one Rust runtime decides from these counters after an
+append and never reads the Tail back to decide.
 Tail rows covered by the current Base stay for its first generation so the prior
 Base remains usable; the next checkpoint reclaims the now-obsolete generation.
 Metadata reads, snapshot export, and checkpoint installation in this maintenance
@@ -257,7 +259,7 @@ snapshot that preserves causal history. Unacknowledged outbox entries pin their
 exact Tail payloads until server acknowledgement, even after both retained
 checkpoints cover them. Compaction preserves the live core, undo, epoch, and
 server provenance. Received bulk snapshots are durable imports into that core.
-The browser validates a remote update, appends it, and only then applies it, so
+The runtime validates a remote update, appends it, and only then applies it, so
 storage never falls behind the document a session shows.
 
 The `sync-state` record distinguishes an arbitrary local checkpoint from a

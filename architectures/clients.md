@@ -105,12 +105,15 @@ policy, and every acquired lease has a paired release.
 messages and wires in IndexedDB, the clock, and test controls; the graph runtime
 itself lives in `graph-runtime/`:
 
-- `GraphRuntime` is one open graph. It owns the Wasm core, the update it has
-  applied but not yet stored, the event ring a session subscribes to, compaction,
-  the sync outbox and its acknowledgement, remote import, and Base replacement.
-- Recovery and archive installation are separate modules. They and the runtime
-  reach storage only through the `GraphRepository` interface, which
-  `IndexedDbGraphRepository` implements; the clock is injected the same way.
+- `GraphRuntime` is one open graph around the Rust runtime that `platform-web`
+  exposes. Rust owns the policy: recovery, the update applied but not yet
+  stored, the event ring, checkpoints and compaction, outbox frames and their
+  acknowledgement, remote import order, and Base replacement. The TypeScript
+  class starts each operation and shapes its result for the CorePort.
+- The executor performs each storage effect Rust asks for with one
+  `GraphRepository` call and reports the outcome back. `IndexedDbGraphRepository`
+  implements that interface; the clock is injected the same way. Archive
+  installation is a separate module over the same interface.
 - A host keeps the open graphs and gives each one a mailbox. Every request for a
   graph runs in arrival order, whichever caller sent it, so a session's command
   queue and its sync agent never interleave inside the runtime.
@@ -160,8 +163,9 @@ asks which context it is in. The Loro peer ID is generated once and persisted
 with replica metadata; only the transport session ID is fresh for each
 connection. See [`repositories.md`](repositories.md).
 
-The headless native CorePort in `platform-native` exercises equivalent runtime,
-SQLite, recovery, and DTO behavior. It is not yet a desktop or mobile UI.
+The headless native CorePort in `platform-native` runs the same Rust runtime
+with SQLite performing its effects, so recovery, checkpoint and DTO behavior
+are shared rather than equivalent. It is not yet a desktop or mobile UI.
 
 ## Editor State and Input
 
