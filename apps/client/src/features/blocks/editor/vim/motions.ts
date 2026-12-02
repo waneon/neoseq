@@ -4,6 +4,7 @@ import { surfaceEffect, type VimEffect, type VimSurfaceCommand } from "./effects
 import { motionKey } from "./keys";
 import { caretOf, type VimSnapshot } from "./state";
 import {
+  type CaretReach,
   caretAtColumn,
   firstNonBlank,
   lastCaret,
@@ -12,6 +13,7 @@ import {
   lineStart,
   lineStarts,
   nextBoundary,
+  normalCaret,
   stepLeft,
   stepRight,
 } from "./text";
@@ -69,6 +71,14 @@ function verticalMotion(
   };
 }
 
+/**
+ * Who reads a motion. Normal mode moves the caret, so a target must be a
+ * place a Normal caret may rest. An operator reads the target as the edge of
+ * a range, which may lie after a line's last grapheme: `dl` there deletes
+ * that grapheme and `d$` deletes nothing on an empty line.
+ */
+export type MotionReader = "normal" | "operator";
+
 /** The motion `key` names from `position`, or null when it names none. */
 export function motionFor(
   value: string,
@@ -76,7 +86,9 @@ export function motionFor(
   key: string,
   count: number,
   desiredColumn: number | null,
+  reader: MotionReader,
 ): Motion | null {
+  const reach: CaretReach = reader === "normal" ? "last-grapheme" : "line-end";
   const mapped = motionKey(key);
   if (mapped === "j" || mapped === "k") {
     return verticalMotion(value, position, mapped === "j" ? 1 : -1, count, desiredColumn);
@@ -84,7 +96,7 @@ export function motionFor(
   if (mapped === "h" || mapped === "l") {
     let cursor = position;
     for (let step = 0; step < count; step += 1) {
-      cursor = mapped === "h" ? stepLeft(value, cursor) : stepRight(value, cursor, "last-grapheme");
+      cursor = mapped === "h" ? stepLeft(value, cursor) : stepRight(value, cursor, reach);
     }
     return to(cursor);
   }
@@ -97,10 +109,13 @@ export function motionFor(
       if (end >= value.length) break;
       cursor = end + 1;
     }
-    return to(lastCaret(value, cursor, "last-grapheme"), true);
+    return to(lastCaret(value, cursor, reach));
   }
   if (isWordMotion(mapped)) {
-    return to(wordTarget(value, position, mapped, count), isInclusiveWordMotion(mapped));
+    const target = wordTarget(value, position, mapped, count);
+    return reader === "normal"
+      ? to(normalCaret(value, target))
+      : to(target, isInclusiveWordMotion(mapped));
   }
   return null;
 }

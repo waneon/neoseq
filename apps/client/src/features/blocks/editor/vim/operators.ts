@@ -44,6 +44,19 @@ export function applyTextOperator(
   ]);
 }
 
+/** The range an operator takes over the motion `key`, or null when none applies. */
+export function operatorMotionRange(
+  snapshot: VimSnapshot,
+  key: string,
+  count: number,
+  desiredColumn: number | null,
+): { from: number; to: number } | null {
+  const caret = caretOf(snapshot);
+  const motion = motionFor(snapshot.value, caret, key, count, desiredColumn, "operator");
+  if (!motion || motion.kind === "surface") return null;
+  return motionRange(snapshot.value, caret, motion.position, motion.inclusive);
+}
+
 /** `dd`, `cc`, `>>` and `<<`: the operator applied to whole units. */
 function linewise(operator: VimOperator, snapshot: VimSnapshot, count: number): VimInterpretation {
   switch (operator) {
@@ -93,12 +106,9 @@ export function interpretOperator(
   if (delegated) {
     return editing(snapshot, operator === "change" ? insertState() : normalState(), [delegated]);
   }
-  const caret = caretOf(snapshot);
-  const motion = motionFor(snapshot.value, caret, key.key, count, state.desiredColumn);
-  if (!motion || motion.kind === "surface") return handled(normalState());
   return applyTextOperator(
     operator,
     snapshot,
-    motionRange(snapshot.value, caret, motion.position, motion.inclusive),
+    operatorMotionRange(snapshot, key.key, count, state.desiredColumn),
   );
 }

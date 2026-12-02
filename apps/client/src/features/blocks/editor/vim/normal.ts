@@ -6,12 +6,11 @@ import {
   editing,
   handled,
   surfaceEffect,
-  type VimEffect,
   type VimInterpretation,
 } from "./effects";
 import { commandCount, countDigit, type VimKey } from "./keys";
 import { delegatedWordMotion, motionFor } from "./motions";
-import { operatorForKey } from "./operators";
+import { applyTextOperator, operatorForKey, operatorMotionRange } from "./operators";
 import {
   caretOf,
   insertState,
@@ -35,15 +34,6 @@ function enterInsert(snapshot: VimSnapshot, key: "i" | "a" | "I" | "A"): VimInte
           ? firstNonBlank(value, position)
           : lineEnd(value, position);
   return editing(snapshot, insertState(), [caretEffect(caret)]);
-}
-
-function deleteCharacters(snapshot: VimSnapshot, count: number): VimEffect | null {
-  if (!snapshot.editable) return null;
-  const from = caretOf(snapshot);
-  const end = lineEnd(snapshot.value, from);
-  let to = from;
-  for (let step = 0; step < count && to < end; step += 1) to = nextBoundary(snapshot.value, to);
-  return to > from ? editEffect(snapshot, from, to, "", false) : null;
 }
 
 export function interpretNormal(
@@ -96,8 +86,7 @@ export function interpretNormal(
     ]);
   }
   if (key.key === "x" || key.key === "Delete") {
-    const effect = deleteCharacters(snapshot, count);
-    return handled(normalState(), effect ? [effect] : []);
+    return applyTextOperator("delete", snapshot, operatorMotionRange(snapshot, "l", count, null));
   }
   if (key.key === "D" || key.key === "C") {
     const to = lineEnd(snapshot.value, caret);
@@ -111,7 +100,7 @@ export function interpretNormal(
 
   const delegated = delegatedWordMotion(snapshot, key.key, count, null);
   if (delegated) return handled(normalState(), [delegated]);
-  const motion = motionFor(snapshot.value, caret, key.key, count, state.desiredColumn);
+  const motion = motionFor(snapshot.value, caret, key.key, count, state.desiredColumn, "normal");
   if (motion?.kind === "surface") {
     return handled(normalState(motion.desiredColumn), [surfaceEffect(motion.command)]);
   }

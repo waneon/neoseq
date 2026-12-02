@@ -45,4 +45,21 @@ describe("Vim engine rules shared across commands", () => {
     expect(normalCaretAfterEdit("ab", 2)).toBe(1);
     expect(normalCaretAfterEdit("", 0)).toBe(0);
   });
+
+  it("lets an operator reach the line end that a Normal caret stops before", () => {
+    expect(press(snapshot("ab", 1), "d", "l").effects).toEqual(
+      press(snapshot("ab", 1), "x").effects,
+    );
+    expect(press(snapshot("ab", 1), "d", "l").effects[0]).toMatchObject({ from: 1, to: 2 });
+    expect(press(snapshot("abcd", 1), "3", "x").effects).toEqual(
+      press(snapshot("abcd", 1), "3", "d", "l").effects,
+    );
+    expect(press(snapshot("ab\n\ncd", 3), "d", "$").effects).toEqual([]);
+    expect(press(snapshot("ab", 0), "d", "$").effects[0]).toMatchObject({ from: 0, to: 2 });
+
+    expect(press(snapshot("one two", 4), "w").effects).toEqual([
+      { kind: "selection", start: 6, end: 6 },
+    ]);
+    expect(press(snapshot("one two", 4), "d", "w").effects[0]).toMatchObject({ from: 4, to: 7 });
+  });
 });
