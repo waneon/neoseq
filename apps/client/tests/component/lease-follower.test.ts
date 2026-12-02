@@ -48,6 +48,19 @@ it("follows the holder's saves and takes the lease when the holder closes", asyn
   expect(texts(reader)).toEqual(["saved", "mine"]);
 });
 
+it("gives up the lease when the follower cannot reopen the graph to take over", async () => {
+  const store = new MemoryGraphStore();
+  const { session: writer } = await openInAnotherTab(store);
+  const failing = new WasmTestPort(store);
+  const { session: reader } = await openInAnotherTab(store, failing);
+  vi.spyOn(failing, "openGraph").mockRejectedValue(new Error("storage is gone"));
+
+  await writer.close();
+  await vi.waitFor(() => expect(reader.getState().status).toBe("error"), { timeout: 3_000 });
+  const { session: next } = await openInAnotherTab(store);
+  await vi.waitFor(() => expect(next.getState().readonlyReason).toBeNull(), { timeout: 3_000 });
+});
+
 it("shows a following tab the write the holder saved on retry", async () => {
   const store = new MemoryGraphStore();
   const { session: writer, port } = await openInAnotherTab(store);
