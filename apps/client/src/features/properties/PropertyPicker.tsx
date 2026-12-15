@@ -199,7 +199,7 @@ export function PropertyPicker({
     commitMoment: valueVerb(
       (key, date: string, time: string | null, repeat: string | null | undefined) => {
         if (!isTaskDateKey(key)) return;
-        const planned = momentWrite({ owner, key, date, time, repeat, writeTarget });
+        const planned = momentWrite({ owner, bag, key, date, time, repeat, writeTarget });
         if ("issue" in planned) {
           commit.fail(validationMessage(planned.issue, message));
           return;

@@ -57,6 +57,7 @@ describe("picker writes", () => {
     const owner = { kind: "page", id: "home" } as const;
     const planned = momentWrite({
       owner,
+      bag: [],
       key: "builtin.task-deadline",
       date: "2026-12-02",
       time: null,
@@ -73,6 +74,43 @@ describe("picker writes", () => {
         ],
       },
     });
+  });
+
+  it("makes a block an open task with its first date, and only then", () => {
+    const owner = { kind: "block", owner: { kind: "page", id: "home" }, id: "b1" } as const;
+    const field = (key: string, type: "string" | "date", value: string): PropertyField => ({
+      key,
+      value_type: type,
+      cardinality: "single",
+      values: [{ type, value }],
+    });
+    const changedKeys = (bag: PropertyField[], writeTarget: "block" | "page" | "tag_default") => {
+      const planned = momentWrite({
+        owner,
+        bag,
+        key: "builtin.task-scheduled",
+        date: "2026-12-02",
+        time: null,
+        repeat: undefined,
+        writeTarget,
+      });
+      return "command" in planned && planned.command.type === "set_properties"
+        ? planned.command.changes.map((change) => [change.key, change.value?.value ?? null])
+        : planned;
+    };
+    const dated = [
+      ["builtin.task-scheduled", "2026-12-02"],
+      ["builtin.task-scheduled-time", null],
+    ];
+
+    expect(changedKeys([effort], "block")).toEqual([...dated, ["builtin.task-status", "todo"]]);
+    // A status the block already has is the user's, settled or not.
+    expect(changedKeys([field("builtin.task-status", "string", "done")], "block")).toEqual(dated);
+    // A block dated without a status stays that way through later date edits.
+    for (const key of ["builtin.task-scheduled", "builtin.task-deadline"]) {
+      expect(changedKeys([field(key, "date", "2026-11-30")], "block")).toEqual(dated);
+    }
+    expect(changedKeys([], "tag_default")).toEqual(dated);
   });
 
   it("offers to create a bare name as a user property", () => {

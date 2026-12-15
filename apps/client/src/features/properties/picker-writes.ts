@@ -15,7 +15,13 @@ import {
   type ValidationIssue,
   type WritableTarget,
 } from "../../entities/properties";
-import { TASK_REPEAT_KEY, timeKeyFor, type TaskDateKey } from "../../entities/tasks";
+import {
+  TASK_DATE_KEYS,
+  TASK_REPEAT_KEY,
+  TASK_STATUS_KEY,
+  timeKeyFor,
+  type TaskDateKey,
+} from "../../entities/tasks";
 
 export type Cardinality = "single" | "set";
 
@@ -85,12 +91,26 @@ export function newKeyIssue(
 }
 
 /**
+ * Whether a first date makes `bag`'s block an open task. A dated block without
+ * a status cannot be settled: its chip stays overdue, its recurrence has no
+ * occurrence to complete, and a query for open work does not list it. A block
+ * that already carries a date without a status keeps that choice, and a page
+ * or a tag's defaults can be dated without becoming work.
+ */
+function opensTask(bag: PropertyField[], writeTarget: WritableTarget): boolean {
+  const holds = (key: string) => (fieldOf(bag, key)?.values.length ?? 0) > 0;
+  return writeTarget === "block" && !holds(TASK_STATUS_KEY) && !TASK_DATE_KEYS.some(holds);
+}
+
+/**
  * A task moment as one write: the date, its time of day (or none), and, when
  * the moment editor touched it, the recurrence. `repeat` is `undefined` when the
- * recurrence is left as it is.
+ * recurrence is left as it is. A block's first date also gives it the `todo`
+ * status, in the same write so that one undo takes both back.
  */
 export function momentWrite({
   owner,
+  bag,
   key,
   date,
   time,
@@ -98,6 +118,8 @@ export function momentWrite({
   writeTarget,
 }: {
   owner: PropertyOwnerRef;
+  /** The owner's properties before this write. */
+  bag: PropertyField[];
   key: TaskDateKey;
   date: string;
   time: string | null;
@@ -126,6 +148,9 @@ export function momentWrite({
     { key: timeKey, value: timeValue },
   ];
   if (repeatValue !== undefined) changes.push({ key: TASK_REPEAT_KEY, value: repeatValue });
+  if (opensTask(bag, writeTarget)) {
+    changes.push({ key: TASK_STATUS_KEY, value: { type: "string", value: "todo" } });
+  }
   return { command: { type: "set_properties", owner, changes } };
 }
 
