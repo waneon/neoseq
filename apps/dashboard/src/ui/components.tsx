@@ -3,8 +3,7 @@
 // Every one of them is a composition of the roles in `app.css` and the React
 // Aria primitives. None of them declares a colour, a radius, a
 // duration or a focus treatment of its own: a component that reimplements a
-// global interaction is an architectural violation (DESIGN.md § Implementation
-// Boundary), and it is also how two dialogs end up closing differently.
+// global interaction is an architectural violation, and it is also how two dialogs end up closing differently.
 
 import { useId, useState, type ComponentProps, type ReactNode } from "react";
 import { CheckIcon, ChevronDownIcon, TriangleAlertIcon } from "lucide-react";

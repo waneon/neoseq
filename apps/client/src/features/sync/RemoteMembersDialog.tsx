@@ -180,7 +180,7 @@ export function RemoteMembersDialog({
             onChange={(event) => setInvite(event.target.value)}
           />
           {/* The one dropdown — never a native <select>, whose popup the OS
-              draws in its own language. See designs/interaction.md § Choice. */}
+              draws in its own language. */}
           <MenuSelect
             value={role}
             options={[

@@ -30,8 +30,8 @@ import { QueryMarkdownField } from "./QueryMarkdownField";
  * Status and priority used to route through the generic property picker like
  * every other bound cell, which meant one value had two popups: four radio rows
  * when the reader pressed the mark on a line, and a two-stage key/value panel
- * when they pressed the same value in a table. designs/interaction.md § Choice forbids two look-alike
- * controls that open different popups; a single value with two of them is the
+ * when they pressed the same value in a table. Two look-alike
+ * controls may not open different popups; a single value with two of them is the
  * same defect from the other end.
  *
  * `null` when this is not one of the two, or when the block is not hydrated yet —
@@ -64,8 +64,8 @@ function TaskMenuFor({
  * one out of the snapshot answers `undefined` for most rows in a real graph. The
  * first version treated that as "not a task choice" and quietly fell through to
  * the generic property picker — which meant the same value opened four radio rows
- * on a one-page graph and a two-stage key/value panel on a real one. designs/interaction.md § Choice
- * forbids two look-alike controls that open different popups; one value with two
+ * on a one-page graph and a two-stage key/value panel on a real one. Two
+ * look-alike controls may not open different popups; one value with two
  * of them, chosen by whether a page happens to be resident, is worse.
  *
  * So the menu is *controlled*, and the press runs the editor's own hydrate step

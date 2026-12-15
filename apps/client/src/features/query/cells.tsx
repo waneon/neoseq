@@ -335,7 +335,7 @@ function TermValue({
   }
   // A moment is a bubble tinted by how far off it is — the same object the strip
   // under a block draws, so `Scheduled` reads the same whether the reader met it
-  // in the outline or in a column of a table (designs/metadata.md § Moments).
+  // in the outline or in a column of a table.
   // The exact date and optional time remain written in full, so the tone is not
   // the only record of the fact. No glyph: the heading already names the moment.
   if (key && isTaskDateKey(key) && term.kind === "literal" && term.datatype === XSD_DATE) {

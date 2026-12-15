@@ -20,7 +20,7 @@
 // when there is none. One rule, and every summoned surface keeps whatever
 // guarantees the surface around it already has. What it asks of a host in
 // return is that it be a place a `position: fixed` child can still be placed
-// against the window — see designs/foundations.md § Motion.
+// against the window.
 
 import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";

@@ -132,7 +132,7 @@ function ToastRow({
       // read the instant it appears, by the user, by a live region, and by the
       // contrast audit, which caught an earlier fade compositing its text
       // against the page behind it. `enter-drop` is the answer
-      // designs/foundations.md § Motion names for exactly this case: full
+      // for exactly this case: full
       // opacity on the first frame, and the movement carries the arrival on its
       // own.
       className="toast enter-drop"

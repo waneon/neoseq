@@ -1,5 +1,5 @@
 // Creation changes the set being read, so it is bounded and sits above the
-// directory rather than inside it (designs/server-administration.md).
+// directory rather than inside it.
 
 import { useId, useState, type FormEvent } from "react";
 

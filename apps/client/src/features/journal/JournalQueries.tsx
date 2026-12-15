@@ -14,7 +14,7 @@
 // question belongs to the day it is standing in.
 //
 // **Below the append zone, never inside it.** The region under the last block is
-// the add-a-block affordance (designs/query.md § Standing Answers), and it keeps
+// the add-a-block affordance, and it keeps
 // its whole reach: these are a second body under the writing, not chrome parked
 // at the end of it.
 

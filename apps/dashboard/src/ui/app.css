@@ -1,10 +1,7 @@
-/* Neoseq Dashboard visual implementation — see DESIGN.md for the design architecture,
-   designs/foundations.md for the semantic foundation, and
-   designs/server-administration.md for this app's own boundary.
+/* Neoseq Dashboard visual implementation.
 
    The Dashboard app is built and deployed separately from the writing client and
-   shares no component implementation with it (DESIGN.md § Implementation
-   Boundary). What crosses the boundary is the *semantic foundation*: the same
+   shares no component implementation with it. What crosses the boundary is the *semantic foundation*: the same
    graphite-and-iris roles, the same measured contrast rows, the same depth,
    type, focus and motion vocabulary. This file is that foundation realized for
    an account directory rather than for a document, and it is deliberately no
@@ -33,7 +30,7 @@
   /* ── Light. Paper, then graphite. ──
      Hue 264 at almost no chroma: a cool neutral rather than a beige one, so the
      greys read as material. Every figure is the client's, unchanged — the
-     contrast table in designs/foundations.md § Modes and Contrast is measured
+     client's contrast is measured
      for these exact values, and an app that restates them approximately would
      be claiming a guarantee it had not verified. */
   --canvas: oklch(0.994 0.002 95);

@@ -11,7 +11,7 @@
    `done`, the danger tone for `cancelled` — and the same three steps for
    priority. The shape still carries the state on its own, and so does the label
    beside it and the strike through a settled line, so nothing here is
-   colour-only (designs/foundations.md § Semantic Color).
+   colour-only.
 
    A tone is the value's meaning, so it outranks any surface's icon ink: menus,
    pickers, and slash rows all paint their icons, and a glyph among them keeps
@@ -52,8 +52,7 @@
 
 /* The mark cut out of a settled task's filled disc. It cannot be `currentColor`,
    because `currentColor` is the fill it is drawn on — this is the one place in
-   the product where a glyph carries two colours. designs/foundations.md §
-   Semantic Color explains why the settled steps earn it. */
+   the product where a glyph carries two colours. */
 [data-status-glyph] .glyph-mark {
   stroke: var(--on-tone);
 }
@@ -116,8 +115,8 @@
 
    So the mark competes on shape, where it should have all along: the bars are
    wider and reach as far across their box as the status ring reaches across its
-   own. Status and priority are same-sized, shape-first glyphs; see
-   designs/metadata.md § Tasks. The tone still fills the bars, the count of filled ones is still
+   own. Status and priority are same-sized, shape-first glyphs.
+   The tone still fills the bars, the count of filled ones is still
    the first reading, and the label is still in the accessible name — the only
    thing that went is the rectangle, including the tinted version of it that
    hover used to raise: the two marks now answer the pointer the same way, with
@@ -155,8 +154,7 @@
 
 /* A chip is a control (it opens the picker on its key), so it takes the control
    treatment: the `--e1` resting ring on a quiet ground, filling with the hover
-   wash when the pointer arrives. See designs/foundations.md § Geometry, Depth,
-   and Shape. */
+   wash when the pointer arrives. */
 .task-chip {
   display: inline-flex;
   align-items: center;
@@ -251,15 +249,14 @@
 
 /* ── A moment, tinted by how far off it is ──
    The tone comes from `--tone`, which the chip receives as the *name* of a step
-   the reader chose. See designs/foundations.md § Semantic Color and
-   designs/metadata.md § Moments. Everything the chip states is still written:
+   the reader chose. Everything the chip states is still written:
    the day and optional time. The tint is the second reading — what makes a page
    of dates scannable without reading any of them — and never the only one.
 
    The label mixes 30% ink into the tone rather than taking it neat. At 12px, the
    lighter tones sit under 4.5:1 on the canvas on their own; pulling each one
-   toward the ink keeps its hue, its recognisability, and the contrast contract
-   in designs/foundations.md § Modes and Contrast at the same time. */
+   toward the ink keeps its hue, its recognisability, and its 4.5:1 contrast
+   at the same time. */
 .task-chip[data-due],
 .query-due[data-due] {
   background: color-mix(in oklab, var(--tone) 12%, transparent);
@@ -293,7 +290,7 @@
    this is, and a calendar icon repeated down forty rows is wallpaper.
 
    Shape and tone are separate, as on the chip: every moment is the pill, and
-   only a moment with urgency left to report (designs/metadata.md § Tasks) is
+   only a moment with urgency left to report is
    tinted. A settled row keeps the neutral ring. */
 .query-due {
   display: inline-flex;
@@ -362,7 +359,7 @@
    the shape and the ring, at the size they render. So it shrinks and ellipsises
    rather than spilling its own words out past its rounded edge, which is what it
    did — and it carries the whole date in a `title`, because an ellipsis with no
-   way to read the rest is designs/accessibility.md § Perception. */
+   way to read the rest loses information. */
 .task-chip[data-preview] {
   /* Shrink-wrapped, not stretched. A grid item fills its track by default, so the
      three shorter dates in the scale grew a ringed box with thirty pixels of

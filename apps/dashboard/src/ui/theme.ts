@@ -7,7 +7,7 @@
 // directions and a runtime without `matchMedia` still renders correctly. This
 // module only records the choice; it never asks the browser what mode it is in.
 //
-// The session is memory-only by design (designs/server-administration.md), and
+// The session is memory-only by design (see `app/session.ts`), and
 // this is deliberately not: a mode is a fact about the operator's screen, not
 // about their administrative authority, and forgetting it at every reload would
 // be a flash of the wrong theme rather than a security property.

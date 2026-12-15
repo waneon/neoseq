@@ -3,8 +3,7 @@
 // Search narrows it without changing server state. Each row presents the
 // username first, then whether the account is in service and what it may
 // administer, then its verbs — every one of them visible, because an operator
-// must not have to hover to discover what can be done to an account
-// (designs/server-administration.md § Information and Interaction).
+// must not have to hover to discover what can be done to an account.
 
 import { useMemo, useState } from "react";
 import { SearchIcon, ShieldIcon } from "lucide-react";

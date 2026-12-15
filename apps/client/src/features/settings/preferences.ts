@@ -8,7 +8,7 @@
 // A tone preference names a *step*, never a colour: a surface receives the
 // chosen tone's name as `data-palette`, and app.css decides what that name looks
 // like in each mode. This keeps the preference inside the semantic palette and
-// contrast contract in designs/foundations.md § Semantic Color. The one
+// contrast contract. The one
 // preference that names a colour is the accent's hue, owned by `ui/theme.ts`.
 
 import { useSyncExternalStore } from "react";

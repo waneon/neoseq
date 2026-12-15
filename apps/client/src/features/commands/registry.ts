@@ -1,8 +1,7 @@
 // The command registry contract and matcher. `catalog.tsx` owns the concrete
 // application verbs; every rendered route consumes those same command objects.
 //
-// This exists because the interface is deliberately bare (see
-// designs/shell-and-navigation.md § Disclosure and Commands). Removing a button
+// This exists because the interface is deliberately bare. Removing a button
 // is only safe when the verb it named is still reachable, so every entry carries
 // BOTH a keyboard route and a `pointerRoute`
 // describing how a user who never learns a shortcut gets there. `pointerRoute`

@@ -118,7 +118,7 @@ export function TasksSection() {
                 data-testid={`due-preview-${tier}`}
                 // The preview is the column that gives when four tracks do not fit, so
                 // it carries the whole of itself for a reader who lost the end of
-                // it (designs/accessibility.md § Perception).
+                // it.
                 title={formatJournalDate(addDays(today, exampleDay[tier]))}
               >
                 <CalendarIcon aria-hidden />

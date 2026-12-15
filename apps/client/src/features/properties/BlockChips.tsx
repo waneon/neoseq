@@ -8,7 +8,7 @@ import { documentTitle } from "../../core-port/snapshot";
 // pointer route into the property picker on its own key. An empty set renders
 // nothing at all.
 //
-// A moment carries a tone for how far off it is (designs/metadata.md § Moments).
+// A moment carries a tone for how far off it is.
 // The exact date and optional time remain written beside it, so the tone enriches
 // rather than replaces the fact, and both thresholds and tones belong to the user.
 

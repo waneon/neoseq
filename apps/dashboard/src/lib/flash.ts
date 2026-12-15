@@ -5,7 +5,7 @@ import { useEffect, useState } from "react";
  *
  * A request that resolves in 40ms and a spinner that appears for those 40ms are
  * not the same event: the second one is a flicker the reader has to interpret.
- * Healthy steady state is silent (DESIGN.md § Interaction Architecture), so
+ * Healthy steady state is silent, so
  * pending work announces itself only past the flash threshold.
  */
 export function usePastFlashThreshold(active: boolean, delayMs = 220): boolean {

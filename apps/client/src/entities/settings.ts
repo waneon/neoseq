@@ -20,7 +20,7 @@ export const JOURNAL_DATE_FORMATS: JournalDateFormat[] = ["full", "long", "mediu
  * The safe named starting points for a tone preference. A preference may keep
  * one of these names or own a bounded OKLCH hue/chroma pair; CSS still owns the
  * lightness in each mode, so either representation keeps the contrast contract
- * in designs/foundations.md § Semantic Color.
+ * of the semantic palette.
  *
  * `accent` is not among them, and `info` is the blue that used to stand in for
  * it. A tone names a step in a closed ordered scale; the accent names where the

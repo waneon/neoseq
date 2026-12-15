@@ -781,7 +781,7 @@ html[dir="rtl"] .moment-time-switch[data-selected] .moment-switch-track > span {
    A tag that has chosen a colour speaks in it — and only in it: the colour is a
    *hue*, and `--quiet-l`/`--quiet-c` and `--accent-l`/`--accent-c` stay the
    mode's, so every step on offer sits exactly where the accent sits on the
-   contrast table, in both modes and at all eight angles (designs/foundations.md § Semantic Color).
+   contrast table, in both modes and at all eight angles.
    That is what makes eight tag colours safe where eight arbitrary colours would
    not be.
 
@@ -832,7 +832,7 @@ html[dir="rtl"] .moment-time-switch[data-selected] .moment-switch-track > span {
    an emoji, and either way it takes the tag's own colour — and it is also the
    *control*: pressing it opens the one panel that says what a tag looks like and
    where it is filed. The object is the disclosure, so nothing is parked beside
-   it (designs/shell-and-navigation.md § Disclosure and Commands).
+   it.
 
    No tile behind it. A filled square would give a glyph weight it has not earned
    and put a coloured box on every row of a list whose subject is the writing. */
@@ -1099,7 +1099,7 @@ button.tag-mark:focus-visible {
   height: 14px;
 }
 
-/* --ink-3 fails AA on --surface-2 (designs/foundations.md § Modes and Contrast, the one hard rule), and a
+/* --ink-3 fails AA on --surface-2, and a
    chip fills with surface-2 on hover. The name keeps the chip's medium voice; the
    value answers in the normal weight, exactly as under a block. */
 .prop-strip-chip .key {

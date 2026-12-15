@@ -1027,7 +1027,7 @@
   border-radius: var(--r-full);
   background: var(--swatch);
   /* One hairline of ink, inset, so the palest disc in either mode still reads as
-     an object on the pane rather than as a smudge of colour (designs/foundations.md § Geometry, Depth, and Shape — a
+     an object on the pane rather than as a smudge of colour (a
      bounded object gets one line). */
   box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--ink) 12%, transparent);
   cursor: pointer;
@@ -1741,8 +1741,8 @@
     height: var(--sp-6);
   }
 
-  /* Wrapping wins over ellipsis for anything the user has to read to choose —
-     designs/accessibility.md § Localization. The longest of these labels does not fit a phone. */
+  /* Wrapping wins over ellipsis for anything the user has to read to choose.
+     The longest of these labels does not fit a phone. */
   .shortcut-row .label {
     white-space: normal;
     overflow: visible;

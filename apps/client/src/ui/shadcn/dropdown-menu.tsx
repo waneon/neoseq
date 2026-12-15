@@ -385,7 +385,7 @@ function DropdownMenuChoice({
 
 /**
  * The heading over a section of a menu. It takes `.group-label`, which is the
- * product's one group-divider rule (designs/foundations.md § Typography): four
+ * product's one group-divider rule: four
  * signals in agreement — smaller, heavier, tracked out, a step quieter — because
  * one step of anything reads as the first item of its own list rather than as
  * its heading. No menu is allowed to invent its own.

@@ -1088,7 +1088,7 @@ function OutlinerView({ owner: ownerProp, blocks, scrollElement }: OutlinerProps
 
   // Which thread segments to light: the indices of the focused block's ancestors,
   // outermost first. Each rendered row derives its own count from this, so nothing
-  // walks the whole list. See designs/outliner.md § Structural Thread.
+  // walks the whole list.
   const ancestors = ancestorPath(rows, focusedId);
   const touch = useTouch();
   const appendEndsEdit = useRef(false);

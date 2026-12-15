@@ -209,7 +209,7 @@ function BlockRow({
     // setSelectionRange that reveals the caret as well — will happily scroll a
     // row that is already on screen until one of its edges is aligned. That is
     // the page moving out from under the caret the reader just placed, which is
-    // exactly what designs/outliner.md § Virtualization and Stability forbids;
+    // exactly what must never happen;
     // whether it fired at all depended on the row's height against the
     // viewport's, so it was a bug that came and went with the type metrics.
     keepingPageStill(textarea, () => {
@@ -255,9 +255,8 @@ function BlockRow({
       // The browser's spell checker has no idea what a graph is. It underlines
       // page names, tags, property keys and code as mistakes, which in a
       // document made of short lines means a page of red — and it cannot be
-      // right about text this product has no language for. The implementation
-      // boundary in DESIGN.md cuts the other way here: this is native where
-      // native is wrong.
+      // right about text this product has no language for. Native
+      // behaviour is usually the right default; here it is wrong.
       spellCheck={false}
       tabIndex={previewMarkdown ? -1 : undefined}
       readOnly={view.readonly}

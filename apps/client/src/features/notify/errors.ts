@@ -10,8 +10,8 @@ import { createLocaleRuntime, type MessageFunction, type MessageKey } from "../.
 import type { ToastInput } from "./store";
 
 /**
- * Durability belongs to the save slot, permanently and by design
- * (designs/interaction.md § Feedback and System State). These two codes mean "applied, not yet on disk",
+ * Durability belongs to the save slot, permanently and by design.
+ * These two codes mean "applied, not yet on disk",
  * which the top bar is already stating with a dot, a reason, and Retry —
  * so the toast layer stays quiet rather than reporting one failure twice.
  */

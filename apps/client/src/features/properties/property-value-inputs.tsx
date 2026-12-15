@@ -192,8 +192,7 @@ export function ValueInput({
  * field accepts natural language ("tomorrow", "aug 15", "다음 월요일") and
  * shows the day it resolved to as a pressable row; quick rows cover the three
  * most common answers, and a native date input stays at the bottom because the
- * platform's own picker is the better precision tool
- * (designs/interaction.md § Choice).
+ * platform's own picker is the better precision tool.
  */
 function DateValueInput({
   label,

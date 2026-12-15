@@ -7,7 +7,7 @@ import { ApiError } from "@/api";
  *
  * It lives in React state and nowhere else. Reloading or closing the app returns
  * the operator to sign-in rather than leaving administrative authority in Web
- * storage (designs/server-administration.md § Invariants), so there is no
+ * storage, so there is no
  * persistence layer here to keep honest.
  */
 export interface Session {

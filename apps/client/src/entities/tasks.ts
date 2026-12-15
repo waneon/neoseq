@@ -182,8 +182,8 @@ export const DUE_TIERS = ["overdue", "today", "soon", "upcoming", "later"] as co
 export type DueTier = (typeof DUE_TIERS)[number];
 
 /**
- * Which of the five steps a moment falls in. The two thresholds are the user's
- * (designs/metadata.md § Moments); the boundaries themselves are not, because "already
+ * Which of the five steps a moment falls in. The two thresholds are the user's;
+ * the boundaries themselves are not, because "already
  * past" and "further out than you asked about" are facts rather than choices. A
  * threshold includes that many calendar days ahead: one day reaches tomorrow,
  * seven days reach through seven days from today.

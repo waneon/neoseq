@@ -683,8 +683,7 @@ button.chip:focus-visible .chip-glyph .chip-x {
 }
 
 /* On touch a small control keeps its drawn size and reaches --hit. The
-   reach is invisible and centred, so nothing around the control moves
-   (designs/foundations.md § Stable Geometry); a control already wider than a
+   reach is invisible and centred, so nothing around the control moves; a control already wider than a
    fingertip only grows to --hit tall. */
 :root[data-touch]
   :is(
