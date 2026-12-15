@@ -60,7 +60,7 @@ stdenv.mkDerivation {
   cargoDeps = rustPlatform.fetchCargoVendor {
     inherit src;
     name = "${pname}-${version}-${cargoLockDigest}";
-    hash = "sha256-2hqxojh33f1bVP4kJ99eGnzuVI3lO/uTCgHpQE6GZTU=";
+    hash = "sha256-2tdZ5hJUSERa8wKHqN5ghI7D5w/28lAsLclG9PcF+kk=";
   };
   pnpmDeps = fetchPnpmDeps {
     inherit version src pnpm;
